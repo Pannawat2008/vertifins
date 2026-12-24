@@ -21,7 +21,7 @@ Nothing uploads to a server. All geometry math runs locally inside your browser 
   - **Z-Layer Clipping Inspector**: step layer-by-layer or jump straight to a tine layer to visually inspect the breakaway gap and 1-layer tine contact before exporting.
   - 5 built-in procedural demo models: *Tall Slender Blade*, *Gabled Fence-Post Cap*, *Leaning 30° Bracket*, *Curved Tapered Tower*, and *Narrow-Base Obelisk*.
 - **Formats & Slicer Integration**
-  - Import: Binary/ASCII **STL**, **OBJ**, and **3MF** (automatically restores embedded VertiFins editable sessions).
+  - Import: Binary/ASCII **STL**, **OBJ**, **3MF** (automatically restores embedded VertiFins editable sessions), and **STEP (`.step` / `.stp`, AP203/AP214/AP242)** via a lazy-loaded OpenCASCADE WebAssembly worker (`0.01 mm` chord tolerance, automatic unit conversion to millimeters, and multi-body assembly picker).
   - Export: Binary **STL** and **Multi-body 3MF** (`unit="millimeter"`, Separate Objects vs. Locked Assembly, Bambu Studio / OrcaSlicer / PrusaSlicer 3 component assemblies or PrusaSlicer 2 named triangle ranges, optional separate tine material part, and embedded `Metadata/vertifins_session.json`).
 
 ## Calibration Guide
@@ -39,7 +39,7 @@ Nothing uploads to a server. All geometry math runs locally inside your browser 
 ## Architecture
 
 - `crates/vertifins-core`: Pure Rust geometry, BVH spatial queries, curved-strip tracing, fin builder, clash checks, stability solver, procedural samples, and STL/OBJ/3MF I/O. Zero browser dependencies.
-- `crates/vertifins-web`: Leptos 0.8 (CSR) web UI compiled to WASM via Trunk, paired with a locally vendored Three.js 0.188 Z-up WebGL2 viewport (`web/viewport.js`).
+- `crates/vertifins-web`: Leptos 0.8 (CSR) web UI compiled to WASM via Trunk, paired with a locally vendored Three.js 0.188 Z-up WebGL2 viewport (`web/viewport.js`) and lazy-loaded `occt-import-js@0.0.23` STEP Web Worker (`web/step.js`, `web/step_worker.js`).
 
 ## Local Development
 
@@ -73,3 +73,5 @@ docker run --rm -p 8080:8080 vertifins
 ## Credits & License
 
 Licensed under the [MIT License](LICENSE). Designed-in breakaway fin dimensions and vertical sway-brace principles are credited to Slant3D and Matthew Trahan's [`gittrahan/support-fins`](https://github.com/gittrahan/support-fins).
+
+STEP import uses [`occt-import-js`](https://github.com/kovacsv/occt-import-js) `0.0.23` (Open CASCADE compiled to WebAssembly), vendored unmodified under `crates/vertifins-web/vendor/occt-import-js-0.0.23/` under the **LGPL-2.1** license (see bundled `LICENSE.md`). It is only fetched when importing or dragging a file.

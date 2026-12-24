@@ -556,3 +556,56 @@ fn stl_obj_and_multibody_3mf_session_roundtrip() {
     assert!(p2_cfg.contains("support bodies"));
     assert!(p2_cfg.contains("tines"));
 }
+
+#[test]
+fn step_magic_detection_handles_bom_and_whitespace() {
+    use vertifins_core::{is_step_bytes, is_step_filename};
+
+    assert!(is_step_filename("part.step"));
+    assert!(is_step_filename("BRACKET.STP"));
+    assert!(!is_step_filename("part.stl"));
+    assert!(!is_step_filename("part.3mf"));
+
+    assert!(is_step_bytes(b"ISO-10303-21;\nHEADER;\nENDSEC;\n"));
+    assert!(is_step_bytes("\u{feff}   \nISO-10303-21;".as_bytes()));
+    assert!(!is_step_bytes(b"solid foo\nfacet normal 0 0 1"));
+    assert!(!is_step_bytes(b"ISO-10303-21 without semicolon"));
+    assert!(!is_step_bytes(b""));
+}
+
+#[test]
+fn mesh_from_flat_f32_normalizes_winding_and_skips_degenerate() {
+    use vertifins_core::mesh::Mesh;
+    use vertifins_core::IoError;
+
+    // Empty / degenerate only must return EmptyMesh.
+    assert!(matches!(
+        Mesh::from_flat_f32("empty", &[]),
+        Err(IoError::EmptyMesh)
+    ));
+    let degen = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0];
+    assert!(matches!(
+        Mesh::from_flat_f32("degen", &degen),
+        Err(IoError::EmptyMesh)
+    ));
+
+    // Take tall-blade triangles, flip winding inward, append 1 degenerate tri, flatten to f32.
+    let blade = sample_by_id("tall-blade").unwrap();
+    let expected_count = blade.triangles.len();
+    let mut flat = Vec::with_capacity((expected_count + 1) * 9);
+    for t in &blade.triangles {
+        for v in [t[0], t[2], t[1]] {
+            flat.push(v[0] as f32);
+            flat.push(v[1] as f32);
+            flat.push(v[2] as f32);
+        }
+    }
+    flat.extend_from_slice(&degen);
+
+    let mesh = Mesh::from_flat_f32("step-blade", &flat).expect("valid tessellated mesh");
+    assert_eq!(mesh.triangles.len(), expected_count);
+    assert!(
+        signed_volume(&mesh.triangles) > 100.0,
+        "winding must be normalized outward"
+    );
+}

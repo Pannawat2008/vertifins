@@ -30,6 +30,7 @@ pub fn Header(state: AppState) -> impl IntoView {
     let file_input_ref = NodeRef::<leptos::html::Input>::new();
 
     let on_import_click = move |_| {
+        state.warm_step();
         if let Some(input) = file_input_ref.get() {
             input.click();
         }
@@ -79,10 +80,10 @@ pub fn Header(state: AppState) -> impl IntoView {
                     node_ref=file_input_ref
                     class="hidden-input"
                     type="file"
-                    accept=".stl,.3mf,.obj"
+                    accept=".stl,.3mf,.obj,.step,.stp"
                     on:change=on_file_change
                 />
-                <button class="btn" id="btn-import" on:click=on_import_click title="Import STL, 3MF, or OBJ">
+                <button class="btn" id="btn-import" on:click=on_import_click title="Import STL, 3MF, OBJ, or STEP">
                     "Import Model"
                 </button>
 

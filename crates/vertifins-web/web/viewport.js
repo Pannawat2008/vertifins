@@ -1,5 +1,6 @@
 import * as THREE from '../vendor/three/three.module.js';
 import { OrbitControls } from '../vendor/three/OrbitControls.js';
+import './step.js';
 
 const COLOR_MODEL = 0xb8c2cc;
 const COLOR_BODY = 0x14b8a6;

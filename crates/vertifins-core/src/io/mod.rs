@@ -32,6 +32,18 @@ pub struct ImportedModel {
     pub session: Option<VertiFinsSession>,
 }
 
+pub fn is_step_filename(filename: &str) -> bool {
+    let lower = filename.to_ascii_lowercase();
+    lower.ends_with(".step") || lower.ends_with(".stp")
+}
+
+pub fn is_step_bytes(bytes: &[u8]) -> bool {
+    let len = bytes.len().min(128);
+    let head = String::from_utf8_lossy(&bytes[..len]);
+    let trimmed = head.trim_start_matches('\u{feff}').trim_start();
+    trimmed.starts_with("ISO-10303-21") && trimmed.contains(';')
+}
+
 pub fn import_model_bytes(filename: &str, bytes: &[u8]) -> Result<ImportedModel, IoError> {
     let lower = filename.to_ascii_lowercase();
     let stem = filename
@@ -58,7 +70,7 @@ pub fn import_model_bytes(filename: &str, bytes: &[u8]) -> Result<ImportedModel,
         threemf::parse_threemf(&stem, bytes)
     } else {
         Err(IoError::UnsupportedFormat(format!(
-            "Expected .stl, .3mf, or .obj (got {filename})"
+            "Expected .stl, .3mf, .obj, .step, or .stp (got {filename})"
         )))
     }
 }

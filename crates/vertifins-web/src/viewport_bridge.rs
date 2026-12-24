@@ -60,6 +60,12 @@ extern "C" {
 
     #[wasm_bindgen(js_namespace = ["window", "VertiFinsViewport"], js_name = focusZ)]
     pub fn vp_focus_z(z_mm: f64);
+
+    #[wasm_bindgen(js_namespace = ["window", "VertiFinsStep"], js_name = warmStep)]
+    pub fn step_warm();
+
+    #[wasm_bindgen(js_namespace = ["window", "VertiFinsStep"], js_name = readStepCallback)]
+    pub fn step_read_callback(bytes: &js_sys::Uint8Array, on_ok: &JsValue, on_err: &JsValue);
 }
 
 pub fn vp_set_model_mesh(

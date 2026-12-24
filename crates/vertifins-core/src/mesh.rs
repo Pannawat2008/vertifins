@@ -100,6 +100,30 @@ impl Mesh {
         }
     }
 
+    pub fn from_flat_f32(
+        name: impl Into<String>,
+        positions: &[f32],
+    ) -> Result<Self, crate::io::IoError> {
+        let mut triangles = Vec::with_capacity(positions.len() / 9);
+        for chunk in positions.as_chunks::<9>().0 {
+            let tri: Tri = [
+                [chunk[0] as f64, chunk[1] as f64, chunk[2] as f64],
+                [chunk[3] as f64, chunk[4] as f64, chunk[5] as f64],
+                [chunk[6] as f64, chunk[7] as f64, chunk[8] as f64],
+            ];
+            let finite = tri.iter().all(|v| v.iter().all(|c| c.is_finite()));
+            if finite && tri_normal_and_area(&tri).1 > 1e-12 {
+                triangles.push(tri);
+            }
+        }
+        if triangles.is_empty() {
+            return Err(crate::io::IoError::EmptyMesh);
+        }
+        let mut mesh = Self::new(name, triangles);
+        mesh.ensure_outward_winding();
+        Ok(mesh)
+    }
+
     pub fn ensure_outward_winding(&mut self) {
         if signed_volume(&self.triangles) < 0.0 {
             for t in &mut self.triangles {

@@ -17,8 +17,8 @@ pub use fin_builder::{
     FinPlacement, FinRefusal,
 };
 pub use io::{
-    export_binary_stl, export_threemf, import_model_bytes, Export3mfOptions, ImportedModel,
-    IoError, MaterialExportFormat, MaterialExportMode,
+    export_binary_stl, export_threemf, import_model_bytes, is_step_bytes, is_step_filename,
+    Export3mfOptions, ImportedModel, IoError, MaterialExportFormat, MaterialExportMode,
 };
 pub use mesh::{Aabb, FaceAdjacency, Mesh, PosedMesh, TransformPose, Tri};
 pub use patch::{column_patch, find_wall_patches, WallPatch};

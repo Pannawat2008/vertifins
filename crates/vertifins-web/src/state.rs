@@ -6,8 +6,8 @@ use vertifins_core::fin_builder::{
     place_fin_at_face, rebuild_fin_placement, BuiltFin, FinMode, FinOverride, FinPlacement,
 };
 use vertifins_core::io::{
-    export_binary_stl, export_threemf, import_model_bytes, Export3mfOptions, MaterialExportFormat,
-    MaterialExportMode,
+    export_binary_stl, export_threemf, import_model_bytes, is_step_bytes, is_step_filename,
+    Export3mfOptions, MaterialExportFormat, MaterialExportMode,
 };
 use vertifins_core::mesh::{tris_to_flat_f32, Mesh, PosedMesh, TransformPose};
 use vertifins_core::samples::sample_by_id;
@@ -60,6 +60,20 @@ pub struct HoverInfo {
     pub message: String,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepBodyCandidate {
+    pub name: String,
+    pub tris: usize,
+    pub size_mm: [f64; 3],
+    pub positions: Vec<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingStepImport {
+    pub filename: String,
+    pub bodies: Vec<StepBodyCandidate>,
+}
+
 #[derive(Default)]
 struct EngineState {
     raw_mesh: Option<Mesh>,
@@ -104,6 +118,8 @@ pub struct AppState {
     pub toast: RwSignal<Option<String>>,
     pub can_undo: RwSignal<bool>,
     pub can_redo: RwSignal<bool>,
+    pub importing_step: RwSignal<bool>,
+    pub pending_step: RwSignal<Option<PendingStepImport>>,
 }
 
 impl AppState {
@@ -130,11 +146,23 @@ impl AppState {
             toast: RwSignal::new(None),
             can_undo: RwSignal::new(false),
             can_redo: RwSignal::new(false),
+            importing_step: RwSignal::new(false),
+            pending_step: RwSignal::new(None),
         }
     }
 
     pub fn notify(&self, msg: impl Into<String>) {
         self.toast.set(Some(msg.into()));
+    }
+
+    pub fn warm_step(&self) {
+        if let Some(win) = web_sys::window() {
+            let api = js_sys::Reflect::get(&win, &JsValue::from_str("VertiFinsStep"))
+                .unwrap_or(JsValue::UNDEFINED);
+            if !api.is_undefined() && !api.is_null() {
+                step_warm();
+            }
+        }
     }
 
     pub fn init_viewport(&self, container: &web_sys::HtmlElement) {
@@ -188,6 +216,10 @@ impl AppState {
     }
 
     pub fn import_bytes(&self, filename: &str, bytes: &[u8]) {
+        if is_step_filename(filename) || is_step_bytes(bytes) {
+            self.import_step_bytes(filename, bytes);
+            return;
+        }
         match import_model_bytes(filename, bytes) {
             Ok(imported) => {
                 self.active_sample.set(String::new());
@@ -206,6 +238,129 @@ impl AppState {
                 self.notify(format!("Import failed: {err}"));
             }
         }
+    }
+
+    fn import_step_bytes(&self, filename: &str, bytes: &[u8]) {
+        let stem = filename
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(filename)
+            .rsplit_once('.')
+            .map_or(filename, |(s, _)| s)
+            .to_string();
+        self.importing_step.set(true);
+        self.pending_step.set(None);
+        self.notify("Tessellating STEP file with OpenCASCADE...");
+
+        let st_ok = *self;
+        let stem_ok = stem.clone();
+        let on_ok = Closure::once_into_js(move |val: JsValue| {
+            st_ok.importing_step.set(false);
+            let arr = js_sys::Array::from(&val);
+            let mut bodies = Vec::with_capacity(arr.length() as usize);
+            for item in arr.iter() {
+                let name = js_sys::Reflect::get(&item, &JsValue::from_str("name"))
+                    .ok()
+                    .and_then(|v| v.as_string())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| format!("Body {}", bodies.len() + 1));
+                let tris = js_sys::Reflect::get(&item, &JsValue::from_str("tris"))
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0) as usize;
+                let mut size_mm = [0.0; 3];
+                if let Ok(sz) = js_sys::Reflect::get(&item, &JsValue::from_str("size")) {
+                    let sarr = js_sys::Array::from(&sz);
+                    for (i, slot) in size_mm.iter_mut().enumerate() {
+                        *slot = sarr.get(i as u32).as_f64().unwrap_or(0.0);
+                    }
+                }
+                let positions = js_sys::Reflect::get(&item, &JsValue::from_str("positions"))
+                    .ok()
+                    .map(|v| {
+                        let f32arr = js_sys::Float32Array::new(&v);
+                        let mut out = vec![0.0f32; f32arr.length() as usize];
+                        f32arr.copy_to(&mut out);
+                        out
+                    })
+                    .unwrap_or_default();
+                if !positions.is_empty() {
+                    bodies.push(StepBodyCandidate {
+                        name,
+                        tris,
+                        size_mm,
+                        positions,
+                    });
+                }
+            }
+            if bodies.is_empty() {
+                st_ok.notify("STEP import failed: no solid geometry found");
+            } else if bodies.len() == 1 {
+                let body = &bodies[0];
+                let label = if stem_ok.is_empty() {
+                    body.name.clone()
+                } else {
+                    stem_ok
+                };
+                st_ok.load_tessellated_mesh(&label, &body.positions);
+            } else {
+                st_ok.pending_step.set(Some(PendingStepImport {
+                    filename: stem_ok,
+                    bodies,
+                }));
+            }
+        });
+
+        let st_err = *self;
+        let on_err = Closure::once_into_js(move |val: JsValue| {
+            st_err.importing_step.set(false);
+            let msg = val
+                .as_string()
+                .unwrap_or_else(|| "Unknown CAD kernel error".into());
+            st_err.notify(format!("STEP import failed: {msg}"));
+        });
+
+        let u8arr = js_sys::Uint8Array::from(bytes);
+        step_read_callback(&u8arr, &on_ok, &on_err);
+    }
+
+    pub fn load_tessellated_mesh(&self, name: &str, positions: &[f32]) {
+        match Mesh::from_flat_f32(name, positions) {
+            Ok(mesh) => {
+                let tri_count = mesh.triangles.len();
+                self.active_sample.set(String::new());
+                self.set_new_mesh(mesh, None);
+                self.notify(format!("Loaded {name} from STEP ({tri_count} triangles)"));
+            }
+            Err(err) => self.notify(format!("STEP mesh error: {err}")),
+        }
+    }
+
+    pub fn select_step_body(&self, index: Option<usize>) {
+        let Some(pending) = self.pending_step.get_untracked() else {
+            return;
+        };
+        self.pending_step.set(None);
+        match index {
+            Some(i) => {
+                if let Some(body) = pending.bodies.get(i) {
+                    let label = format!("{} — {}", pending.filename, body.name);
+                    self.load_tessellated_mesh(&label, &body.positions);
+                }
+            }
+            None => {
+                let total_len: usize = pending.bodies.iter().map(|b| b.positions.len()).sum();
+                let mut merged = Vec::with_capacity(total_len);
+                for b in &pending.bodies {
+                    merged.extend_from_slice(&b.positions);
+                }
+                self.load_tessellated_mesh(&pending.filename, &merged);
+            }
+        }
+    }
+
+    pub fn cancel_step_picker(&self) {
+        self.pending_step.set(None);
     }
 
     fn set_new_mesh(&self, mesh: Mesh, restored_session: Option<VertiFinsSession>) {

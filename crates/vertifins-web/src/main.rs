@@ -95,6 +95,7 @@ fn App() -> impl IntoView {
 
     let on_dragover = move |ev: leptos::ev::DragEvent| {
         ev.prevent_default();
+        state.warm_step();
         dragging.set(true);
     };
     let on_dragleave = move |ev: leptos::ev::DragEvent| {
@@ -126,11 +127,79 @@ fn App() -> impl IntoView {
                     <div node_ref=vp_ref id="viewport-canvas" class="viewport-canvas" />
                     <ViewportHud state=state />
                     <Show when=move || dragging.get()>
-                        <div class="drop-overlay">"Drop STL, 3MF, or OBJ to load"</div>
+                        <div class="drop-overlay">"Drop STL, 3MF, OBJ, or STEP to load"</div>
+                    </Show>
+                    <Show when=move || state.importing_step.get()>
+                        <div class="loading-pill" role="status">
+                            <span class="spinner" aria-hidden="true" />
+                            <span>"Tessellating STEP with OpenCASCADE..."</span>
+                        </div>
                     </Show>
                 </div>
                 <Sidebar state=state />
             </main>
+
+            {move || {
+                state.pending_step.get().map(|pending| {
+                    let count = pending.bodies.len();
+                    let title = pending.filename.clone();
+                    view! {
+                        <div class="modal-backdrop">
+                            <div class="modal-card" role="dialog" aria-label="Select STEP Body">
+                                <div class="modal-head">
+                                    <div>
+                                        <div class="modal-title">{format!("STEP Assembly — {title}")}</div>
+                                        <div class="modal-sub">
+                                            {format!("{count} solid bodies found. Choose one body or import all merged.")}
+                                        </div>
+                                    </div>
+                                    <button
+                                        class="btn btn-sm"
+                                        on:click=move |_| state.cancel_step_picker()
+                                    >
+                                        "×"
+                                    </button>
+                                </div>
+                                <div class="step-body-list">
+                                    {pending.bodies.into_iter().enumerate().map(|(idx, body)| {
+                                        view! {
+                                            <button
+                                                class="step-body-item"
+                                                on:click=move |_| state.select_step_body(Some(idx))
+                                            >
+                                                <span class="step-body-name">{body.name}</span>
+                                                <span class="step-body-meta">
+                                                    {format!(
+                                                        "{:.1} × {:.1} × {:.1} mm · {} tris",
+                                                        body.size_mm[0],
+                                                        body.size_mm[1],
+                                                        body.size_mm[2],
+                                                        body.tris
+                                                    )}
+                                                </span>
+                                            </button>
+                                        }
+                                    }).collect_view()}
+                                </div>
+                                <div class="modal-actions">
+                                    <button
+                                        class="btn"
+                                        on:click=move |_| state.cancel_step_picker()
+                                    >
+                                        "Cancel"
+                                    </button>
+                                    <button
+                                        class="btn btn-primary"
+                                        on:click=move |_| state.select_step_body(None)
+                                    >
+                                        "Import All Merged"
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    }
+                })
+            }}
         </div>
     }
 }
