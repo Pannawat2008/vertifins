@@ -1,0 +1,13 @@
+[build]
+target = "crates/vertifins-web/index.html"
+dist = "dist"
+public_url = "./"
+
+[watch]
+watch = ["crates/vertifins-core/src", "crates/vertifins-web/src", "crates/vertifins-web/web", "crates/vertifins-web/index.html"]
+ignore = ["dist", "target"]
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8742
+open = false
