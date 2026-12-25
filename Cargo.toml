@@ -4,6 +4,9 @@ members = [
     "crates/vertifins-core",
     "crates/vertifins-web",
 ]
+exclude = [
+    "crates/vertifins-orca",
+]
 
 [workspace.package]
 version = "0.1.0"

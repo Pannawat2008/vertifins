@@ -6,6 +6,7 @@ pub mod mesh;
 pub mod patch;
 pub mod samples;
 pub mod session;
+pub mod slice2d;
 pub mod spatial;
 pub mod stability;
 
@@ -20,10 +21,11 @@ pub use io::{
     export_binary_stl, export_threemf, import_model_bytes, is_step_bytes, is_step_filename,
     Export3mfOptions, ImportedModel, IoError, MaterialExportFormat, MaterialExportMode,
 };
-pub use mesh::{Aabb, FaceAdjacency, Mesh, PosedMesh, TransformPose, Tri};
+pub use mesh::{shift_tris, Aabb, FaceAdjacency, Mesh, PosedMesh, TransformPose, Tri};
 pub use patch::{column_patch, find_wall_patches, WallPatch};
 pub use samples::{sample_by_id, sample_catalog, SampleInfo};
 pub use session::{HistoryStack, VertiFinsSession};
+pub use slice2d::{slice_aabb_at_z, slice_tris_at_z, slice_tris_at_zs};
 pub use stability::{
     analyze_stability, auto_place_fins, AutoPlaceResult, RiskLevel, StabilityReport,
 };

@@ -609,3 +609,162 @@ fn mesh_from_flat_f32_normalizes_winding_and_skips_degenerate() {
         "winding must be normalized outward"
     );
 }
+
+#[test]
+fn slice2d_box_produces_exact_ccw_rect_even_on_vertex_plane() {
+    use vertifins_core::slice_tris_at_z;
+
+    let w = 20.0_f64;
+    let d = 10.0_f64;
+    let h = 30.0_f64;
+    let v = [
+        [0.0, 0.0, 0.0],
+        [w, 0.0, 0.0],
+        [w, d, 0.0],
+        [0.0, d, 0.0],
+        [0.0, 0.0, h],
+        [w, 0.0, h],
+        [w, d, h],
+        [0.0, d, h],
+    ];
+    let mut tris = vec![
+        [v[0], v[2], v[1]],
+        [v[0], v[3], v[2]],
+        [v[4], v[5], v[6]],
+        [v[4], v[6], v[7]],
+    ];
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        tris.push([v[i], v[j], v[j + 4]]);
+        tris.push([v[i], v[j + 4], v[i + 4]]);
+    }
+    // Split side at z = 15.0 so vertices lie directly on the slice plane.
+    let mid_z = 15.0_f64;
+    let m = [
+        [0.0, 0.0, mid_z],
+        [w, 0.0, mid_z],
+        [w, d, mid_z],
+        [0.0, d, mid_z],
+    ];
+    let mut split_tris = vec![
+        [v[0], v[2], v[1]],
+        [v[0], v[3], v[2]],
+        [v[4], v[5], v[6]],
+        [v[4], v[6], v[7]],
+    ];
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        split_tris.push([v[i], v[j], m[j]]);
+        split_tris.push([v[i], m[j], m[i]]);
+        split_tris.push([m[i], m[j], v[j + 4]]);
+        split_tris.push([m[i], v[j + 4], v[i + 4]]);
+    }
+
+    for z in [5.0, mid_z, 25.0] {
+        let loops = slice_tris_at_z(&split_tris, z);
+        assert_eq!(loops.len(), 1, "expected 1 loop at z={z}");
+        let p = &loops[0];
+        assert!(p.len() >= 4);
+        let mut area = 0.0;
+        let (mut minx, mut maxx) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut miny, mut maxy) = (f64::INFINITY, f64::NEG_INFINITY);
+        for i in 0..p.len() {
+            let a = p[i];
+            let b = p[(i + 1) % p.len()];
+            area += a[0] * b[1] - b[0] * a[1];
+            minx = minx.min(a[0]);
+            maxx = maxx.max(a[0]);
+            miny = miny.min(a[1]);
+            maxy = maxy.max(a[1]);
+        }
+        area *= 0.5;
+        assert!(area > 0.0, "loop must be CCW at z={z}, got area={area}");
+        assert!(
+            (area - w * d).abs() < 1e-3,
+            "area mismatch at z={z}: {area}"
+        );
+        assert!(minx.abs() < 1e-3 && (maxx - w).abs() < 1e-3);
+        assert!(miny.abs() < 1e-3 && (maxy - d).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn slice2d_tall_blade_fins_produce_foot_body_and_tine_polygons() {
+    use vertifins_core::slice_tris_at_zs;
+
+    let blade = sample_posed("tall-blade");
+    let printer = PrinterConfig::default();
+    let fin_cfg = FinGlobalConfig::default();
+    let mut next_id = 1;
+    let auto = auto_place_fins(&blade, &printer, &fin_cfg, &mut next_id);
+    assert!(!auto.built.is_empty());
+
+    let fin = &auto.built[0];
+    let tine_z = fin.tine_z_levels[0];
+    let non_tine_z = (tine_z + 1.0).min(fin.height - 2.0);
+    let mut fin_tris = fin.body_tris.clone();
+    fin_tris.extend_from_slice(&fin.tine_tris);
+
+    let zs = [0.10, 40.0, tine_z, non_tine_z];
+    let sliced = slice_tris_at_zs(&fin_tris, &zs);
+    let get = |idx: usize| sliced.iter().find(|(i, _)| *i == idx).map(|(_, l)| l);
+
+    assert!(get(0).is_some_and(|l| !l.is_empty()), "foot layer missing");
+    assert!(get(1).is_some_and(|l| !l.is_empty()), "body layer missing");
+    let tine_loops = get(2).expect("tine layer missing");
+    let non_tine_loops = get(3).expect("non-tine layer missing");
+    assert!(!tine_loops.is_empty());
+    assert!(
+        tine_loops.len() > non_tine_loops.len(),
+        "tine layer should include the separate tine polygon ({} vs {})",
+        tine_loops.len(),
+        non_tine_loops.len()
+    );
+
+    // Every loop must be CCW (positive area).
+    for (_, loops) in &sliced {
+        for p in loops {
+            let mut area = 0.0;
+            for i in 0..p.len() {
+                let a = p[i];
+                let b = p[(i + 1) % p.len()];
+                area += a[0] * b[1] - b[0] * a[1];
+            }
+            assert!(area > 0.0, "fin slice loop must be CCW");
+        }
+    }
+}
+
+#[test]
+fn prealigned_mesh_preserves_sunk_bed_z() {
+    use vertifins_core::mesh::Mesh;
+
+    let raw = sample_by_id("tall-blade").unwrap();
+    let shifted: Vec<_> = raw
+        .triangles
+        .iter()
+        .map(|t| {
+            [
+                [t[0][0] + 12.0, t[0][1] - 7.0, t[0][2] - 2.0],
+                [t[1][0] + 12.0, t[1][1] - 7.0, t[1][2] - 2.0],
+                [t[2][0] + 12.0, t[2][1] - 7.0, t[2][2] - 2.0],
+            ]
+        })
+        .collect();
+    let mesh = Mesh::from_flat_f64(
+        "sunk",
+        &shifted
+            .iter()
+            .flat_map(|t| t.iter().flat_map(|v| *v))
+            .collect::<Vec<_>>(),
+    )
+    .expect("from_flat_f64");
+
+    let posed_keep = PosedMesh::from_prealigned_mesh(&mesh, true);
+    assert!(posed_keep.offset[2].abs() < 1e-9);
+    assert!((posed_keep.aabb.min[2] + 2.0).abs() < 1e-6);
+
+    let posed_lift = PosedMesh::from_prealigned_mesh(&mesh, false);
+    assert!((posed_lift.offset[2] - 2.0).abs() < 1e-6);
+    assert!(posed_lift.aabb.min[2].abs() < 1e-6);
+}

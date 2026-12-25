@@ -124,6 +124,30 @@ impl Mesh {
         Ok(mesh)
     }
 
+    pub fn from_flat_f64(
+        name: impl Into<String>,
+        positions: &[f64],
+    ) -> Result<Self, crate::io::IoError> {
+        let mut triangles = Vec::with_capacity(positions.len() / 9);
+        for chunk in positions.as_chunks::<9>().0 {
+            let tri: Tri = [
+                [chunk[0], chunk[1], chunk[2]],
+                [chunk[3], chunk[4], chunk[5]],
+                [chunk[6], chunk[7], chunk[8]],
+            ];
+            let finite = tri.iter().all(|v| v.iter().all(|c| c.is_finite()));
+            if finite && tri_normal_and_area(&tri).1 > 1e-12 {
+                triangles.push(tri);
+            }
+        }
+        if triangles.is_empty() {
+            return Err(crate::io::IoError::EmptyMesh);
+        }
+        let mut mesh = Self::new(name, triangles);
+        mesh.ensure_outward_winding();
+        Ok(mesh)
+    }
+
     pub fn ensure_outward_winding(&mut self) {
         if signed_volume(&self.triangles) < 0.0 {
             for t in &mut self.triangles {
@@ -381,6 +405,53 @@ impl PosedMesh {
         }
     }
 
+    /// Build a posed mesh from triangles already transformed into OrcaSlicer's print/world frame.
+    /// Centers XY at `(0, 0)` and keeps bed-relative Z when `keep_z_if_on_bed && min_z <= 0.05`.
+    pub fn from_prealigned_mesh(mesh: &Mesh, keep_z_if_on_bed: bool) -> Self {
+        let raw_aabb = mesh.aabb();
+        let offset = if raw_aabb.is_valid() {
+            let oz = if keep_z_if_on_bed && raw_aabb.min[2] <= 0.05 {
+                0.0
+            } else {
+                -raw_aabb.min[2]
+            };
+            [
+                -0.5 * (raw_aabb.min[0] + raw_aabb.max[0]),
+                -0.5 * (raw_aabb.min[1] + raw_aabb.max[1]),
+                oz,
+            ]
+        } else {
+            [0.0; 3]
+        };
+
+        let triangles = shift_tris(&mesh.triangles, offset);
+        let mut face_normals = Vec::with_capacity(triangles.len());
+        let mut face_areas = Vec::with_capacity(triangles.len());
+        let mut aabb = Aabb::empty();
+        for t in &triangles {
+            let (n, area) = tri_normal_and_area(t);
+            aabb.include(t[0]);
+            aabb.include(t[1]);
+            aabb.include(t[2]);
+            face_normals.push(n);
+            face_areas.push(area);
+        }
+
+        let adjacency = FaceAdjacency::build(&triangles);
+        let bvh = Bvh::build(&triangles);
+
+        Self {
+            name: mesh.name.clone(),
+            triangles,
+            face_normals,
+            face_areas,
+            aabb,
+            offset,
+            adjacency,
+            bvh,
+        }
+    }
+
     pub fn height(&self) -> f64 {
         if self.aabb.is_valid() {
             self.aabb.max[2]
@@ -424,6 +495,19 @@ impl PosedMesh {
         }
         out
     }
+}
+
+/// Translate every vertex of `tris` by `delta`.
+pub fn shift_tris(tris: &[Tri], delta: [f64; 3]) -> Vec<Tri> {
+    tris.iter()
+        .map(|t| {
+            [
+                [t[0][0] + delta[0], t[0][1] + delta[1], t[0][2] + delta[2]],
+                [t[1][0] + delta[0], t[1][1] + delta[1], t[1][2] + delta[2]],
+                [t[2][0] + delta[0], t[2][1] + delta[1], t[2][2] + delta[2]],
+            ]
+        })
+        .collect()
 }
 
 pub fn tri_normal_and_area(t: &Tri) -> ([f64; 3], f64) {

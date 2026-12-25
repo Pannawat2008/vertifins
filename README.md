@@ -36,10 +36,25 @@ Nothing uploads to a server. All geometry math runs locally inside your browser 
 
 > **3MF Notice in Bambu Studio / PrusaSlicer**: VertiFins exports pure millimeter geometry without overriding your printer/filament profile. The slicer's "geometry only / no config" notice is expected and harmless — slice with **slicer supports disabled**.
 
+## OrcaSlicer Plugin (v2.5.4+)
+
+VertiFins also ships as a native Rust-backed Python `.whl` plugin ([`crates/vertifins-orca`](crates/vertifins-orca/README.md)) bundling both capabilities in one package:
+
+- **`VertiFins Auto-Fins (Slice)`** (`SlicingPipeline` at `Step.posSlice`) — works today on **OrcaSlicer v2.5.4 stable**. Automatically injects vertical braces, feet, cross-ribs, and 1-layer breakaway tines into layer slices before perimeter generation.
+- **`VertiFins Add Fins`** (`Script` / Speed Dial + right-docked panel) — analyzes stability, syncs parameters with the slice pipeline, exports ready-to-import `.3mf` + fins-only `.stl`, and calls `orca.host.tools.call("part_add", ...)` directly on **OrcaSlicer Nightly / 2.6+**.
+
+**Windows Install (OrcaSlicer v2.5.4 Stable):**
+1. Download **`vertifins_orca-0.1.0-cp312-cp312-win_amd64.whl`** from [GitHub Releases](https://github.com/Pannawat2008/vertifins/releases).
+2. In OrcaSlicer open **File > Plugins** → click the arrow next to **Browse plugins** → **Install local plugin**, and choose the `.whl`.
+3. Check **Activate** and confirm both capabilities are enabled.
+4. For zero-click slice-time fins, enable **Advanced** mode and add `VertiFins Auto-Fins (Slice)` under **Process Preset > Others > Slicing pipeline plugins** (`slicing_pipeline_plugin`).
+5. For 1-click Speed Dial access, press **`Space`**, search `VertiFins Add Fins`, and press **`Ctrl+B`** to pin it to **`Alt+1`**.
+
 ## Architecture
 
-- `crates/vertifins-core`: Pure Rust geometry, BVH spatial queries, curved-strip tracing, fin builder, clash checks, stability solver, procedural samples, and STL/OBJ/3MF I/O. Zero browser dependencies.
+- `crates/vertifins-core`: Pure Rust geometry, BVH spatial queries, curved-strip tracing, fin builder, clash checks, stability solver, horizontal 2D slicing (`slice2d`), procedural samples, and STL/OBJ/3MF I/O. Zero browser dependencies.
 - `crates/vertifins-web`: Leptos 0.8 (CSR) web UI compiled to WASM via Trunk, paired with a locally vendored Three.js 0.188 Z-up WebGL2 viewport (`web/viewport.js`) and lazy-loaded `occt-import-js@0.0.23` STEP Web Worker (`web/step.js`, `web/step_worker.js`).
+- `crates/vertifins-orca`: Standalone PyO3 + Maturin Python wheel plugin (`cp312`) wrapping `vertifins-core` for OrcaSlicer v2.5.4+ (excluded from default Cargo workspace so web/Docker builds never need Python dev headers).
 
 ## Local Development
 

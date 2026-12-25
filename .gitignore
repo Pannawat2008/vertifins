@@ -4,3 +4,11 @@
 *.log
 /tmp
 node_modules
+.venv/
+__pycache__/
+*.pyc
+*.whl
+*.pyd
+*.egg-info/
+.pytest_cache/
+crates/vertifins-orca/target/

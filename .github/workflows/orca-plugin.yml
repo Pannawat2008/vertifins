@@ -1,0 +1,114 @@
+name: Build OrcaSlicer Plugin
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/vertifins-core/**"
+      - "crates/vertifins-orca/**"
+      - ".github/workflows/orca-plugin.yml"
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - "crates/vertifins-core/**"
+      - "crates/vertifins-orca/**"
+      - ".github/workflows/orca-plugin.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-wheels:
+    name: Build wheel (${{ matrix.os-label }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os-label: windows-x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            manylinux: ""
+            maturin-args: --release --out ../../dist -i python
+          - os-label: linux-x64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            manylinux: "2_28"
+            maturin-args: --release --out ../../dist -i python3.12
+          - os-label: macos-arm64
+            runner: macos-latest
+            target: aarch64-apple-darwin
+            manylinux: ""
+            maturin-args: --release --out ../../dist -i python3.12
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build release wheel (cp312)
+        uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          working-directory: crates/vertifins-orca
+          args: ${{ matrix.maturin-args }}
+
+      - name: Install and test built wheel against mock OrcaSlicer
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip numpy pytest
+          WHEEL="$(ls dist/*.whl)"
+          echo "Testing wheel: $WHEEL"
+          python -m pip install --force-reinstall "$WHEEL"
+          VERTIFINS_WHEEL_PATH="$PWD/$WHEEL" python -m pytest crates/vertifins-orca/tests/test_orca_plugin.py -v
+
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vertifins-orca-${{ matrix.os-label }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build-wheels
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: wheels
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh wheels
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: wheels/*.whl
+          generate_release_notes: true
+          body: |
+            ## VertiFins for OrcaSlicer (v2.5.4+ · CPython 3.12)
+
+            Native Rust-powered plugin bundling both **`VertiFins Auto-Fins (Slice)`** (`SlicingPipeline` at `Step.posSlice`) and **`VertiFins Add Fins`** (`Script` / Speed Dial + docked Studio panel).
+
+            ### Windows Install (OrcaSlicer v2.5.4 Stable)
+            1. Download **`vertifins_orca-0.1.0-cp312-cp312-win_amd64.whl`** below.
+            2. In OrcaSlicer open **File > Plugins**.
+            3. Click the arrow next to **Browse plugins** → **Install local plugin**, and choose the downloaded `.whl`.
+            4. Check **Activate** on **vertifins-orca** and confirm both capabilities are enabled.
+
+            ### Using the Plugin
+            - **Zero-click Slice-Time Fins (v2.5.4 Stable):** In **Advanced** mode, add `VertiFins Auto-Fins (Slice)` under **Process Preset > Others > Slicing pipeline plugins**, then click **Slice Plate**.
+            - **1-Click Speed Dial:** Press `Space` → type `VertiFins Add Fins` → `Ctrl+B` to pin it (`Alt+1` to run). Opens the docked panel, syncs settings to the slice pipeline, and exports `.3mf` + fins-only `.stl` (and calls `part_add` directly on OrcaSlicer Nightly / 2.6+).

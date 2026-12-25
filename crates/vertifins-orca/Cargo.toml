@@ -1,0 +1,15 @@
+[package]
+name = "vertifins-orca"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+vertifins-core = { path = "../vertifins-core" }
+pyo3 = { version = "0.24", features = ["extension-module"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
