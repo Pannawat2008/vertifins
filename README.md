@@ -38,17 +38,19 @@ Nothing uploads to a server. All geometry math runs locally inside your browser 
 
 ## OrcaSlicer Plugin (v2.5.4+)
 
-VertiFins also ships as a native Rust-backed Python `.whl` plugin ([`crates/vertifins-orca`](crates/vertifins-orca/README.md)) bundling both capabilities in one package:
+VertiFins also ships as a native Rust-backed Python `.whl` plugin ([`crates/vertifins-orca`](crates/vertifins-orca/README.md)) bundling three capabilities in one package:
 
-- **`VertiFins Auto-Fins (Slice)`** (`SlicingPipeline` at `Step.posSlice`) — works today on **OrcaSlicer v2.5.4 stable**. Automatically injects vertical braces, feet, cross-ribs, and 1-layer breakaway tines into layer slices before perimeter generation.
-- **`VertiFins Add Fins`** (`Script` / Speed Dial + right-docked panel) — analyzes stability, syncs parameters with the slice pipeline, exports ready-to-import `.3mf` + fins-only `.stl`, and calls `orca.host.tools.call("part_add", ...)` directly on **OrcaSlicer Nightly / 2.6+**.
+- **`VertiFins`** (top-level tab) — live build-plate monitor and local **`Start Live Bridge`** (`127.0.0.1:47123`) connecting the [Web Studio](https://pannawat2008.github.io/vertifins/) directly to OrcaSlicer with **1-click `Sync to Orca`**, **`Live`** realtime sync, and **`Pull`** from plate.
+- **`VertiFins Auto-Fins (Slice)`** (`SlicingPipeline` at `Step.posSlice`) — works on **OrcaSlicer v2.5.4 stable**. Automatically injects your **synced Web Studio custom fins** (or auto-generated braces, feet, cross-ribs, and 1-layer breakaway tines) before perimeter generation.
+- **`VertiFins Add Fins`** (`Script` / Speed Dial + right-docked panel) — analyzes stability, auto-syncs parameters to the slice pipeline, exports `.3mf` + fins-only `.stl`, and calls `orca.host.tools.call("part_add", ...)` directly on **OrcaSlicer Nightly / 2.6+**.
 
 **Windows Install (OrcaSlicer v2.5.4 Stable):**
-1. Download **`vertifins_orca-0.1.0-cp312-cp312-win_amd64.whl`** from [GitHub Releases](https://github.com/Pannawat2008/vertifins/releases).
+1. Download **`vertifins_orca-0.2.0-cp312-cp312-win_amd64.whl`** from [GitHub Releases](https://github.com/Pannawat2008/vertifins/releases).
 2. In OrcaSlicer open **File > Plugins** → click the arrow next to **Browse plugins** → **Install local plugin**, and choose the `.whl`.
-3. Check **Activate** and confirm both capabilities are enabled.
-4. For zero-click slice-time fins, enable **Advanced** mode and add `VertiFins Auto-Fins (Slice)` under **Process Preset > Others > Slicing pipeline plugins** (`slicing_pipeline_plugin`).
-5. For 1-click Speed Dial access, press **`Space`**, search `VertiFins Add Fins`, and press **`Ctrl+B`** to pin it to **`Alt+1`**.
+3. Check **Activate** and confirm all three capabilities are enabled (`VertiFins`, `VertiFins Auto-Fins (Slice)`, `VertiFins Add Fins`).
+4. For **1-click / realtime Web Studio sync**, open the **`VertiFins`** tab, click **`Start Live Bridge`**, then click **`Sync to Orca`** (or toggle **`Live`**) in the web app. Use **`Pull`** to load the active plate model into the browser.
+5. For zero-click slice-time injection, enable **Advanced** mode and add `VertiFins Auto-Fins (Slice)` under **Process Preset > Others > Slicing Pipeline Plugin** (`slicing_pipeline_plugin`).
+6. For 1-click Speed Dial access, press **`Space`**, search `VertiFins Add Fins`, and press **`Ctrl+B`** to pin it to **`Alt+1`**.
 
 ## Architecture
 

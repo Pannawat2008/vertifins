@@ -84,15 +84,25 @@ struct EngineState {
     viewport_ready: bool,
 }
 
+const ORCA_BRIDGE_URL: &str = "http://127.0.0.1:47123";
+
 type PointCallback = Closure<dyn FnMut(f64, f64, f64, f64)>;
 type FinCallback = Closure<dyn FnMut(f64)>;
 type EmptyCallback = Closure<dyn FnMut()>;
+type StrCallback = Closure<dyn FnMut(String)>;
+type PullOkCallback = Closure<dyn FnMut(String, js_sys::Uint8Array, String)>;
 
 thread_local! {
     static ENGINE: RefCell<EngineState> = RefCell::new(EngineState::default());
     static CALLBACKS: RefCell<Vec<PointCallback>> = const { RefCell::new(Vec::new()) };
     static FIN_CB: RefCell<Option<FinCallback>> = const { RefCell::new(None) };
     static EMPTY_CB: RefCell<Option<EmptyCallback>> = const { RefCell::new(None) };
+    static ORCA_POLL_CB: RefCell<Option<StrCallback>> = const { RefCell::new(None) };
+    static ORCA_DEBOUNCE_CB: RefCell<Option<EmptyCallback>> = const { RefCell::new(None) };
+    static ORCA_SYNC_OK_CB: RefCell<Option<StrCallback>> = const { RefCell::new(None) };
+    static ORCA_SYNC_ERR_CB: RefCell<Option<StrCallback>> = const { RefCell::new(None) };
+    static ORCA_PULL_OK_CB: RefCell<Option<PullOkCallback>> = const { RefCell::new(None) };
+    static ORCA_PULL_ERR_CB: RefCell<Option<StrCallback>> = const { RefCell::new(None) };
 }
 
 #[derive(Clone, Copy)]
@@ -120,6 +130,11 @@ pub struct AppState {
     pub can_redo: RwSignal<bool>,
     pub importing_step: RwSignal<bool>,
     pub pending_step: RwSignal<Option<PendingStepImport>>,
+    pub orca_connected: RwSignal<bool>,
+    pub orca_realtime: RwSignal<bool>,
+    pub orca_syncing: RwSignal<bool>,
+    pub orca_last_sync: RwSignal<Option<String>>,
+    pub orca_active_model: RwSignal<Option<String>>,
 }
 
 impl AppState {
@@ -148,6 +163,11 @@ impl AppState {
             can_redo: RwSignal::new(false),
             importing_step: RwSignal::new(false),
             pending_step: RwSignal::new(None),
+            orca_connected: RwSignal::new(false),
+            orca_realtime: RwSignal::new(false),
+            orca_syncing: RwSignal::new(false),
+            orca_last_sync: RwSignal::new(None),
+            orca_active_model: RwSignal::new(None),
         }
     }
 
@@ -205,6 +225,7 @@ impl AppState {
         let p = self.printer.get_untracked();
         vp_set_build_volume(p.bed_x, p.bed_y, p.bed_z, self.show_volume.get_untracked());
         self.load_sample("tall-blade");
+        self.start_orca_polling();
     }
 
     pub fn load_sample(&self, id: &str) {
@@ -734,6 +755,206 @@ impl AppState {
         }
     }
 
+    pub fn start_orca_polling(&self) {
+        if !orca_has_bridge() {
+            return;
+        }
+        let st = *self;
+        let on_status = Closure::<dyn FnMut(String)>::new(move |json_str: String| {
+            if json_str.is_empty() {
+                st.orca_connected.set(false);
+                st.orca_active_model.set(None);
+                return;
+            }
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json_str) {
+                let connected = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+                    && val.get("running").and_then(|v| v.as_bool()).unwrap_or(true);
+                let active_name = val
+                    .get("active_model")
+                    .and_then(|m| m.get("name"))
+                    .and_then(|n| n.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                st.orca_connected.set(connected);
+                st.orca_active_model.set(active_name);
+            } else {
+                st.orca_connected.set(false);
+                st.orca_active_model.set(None);
+            }
+        });
+        orca_start_polling(ORCA_BRIDGE_URL, 3500.0, on_status.as_ref());
+        ORCA_POLL_CB.with(|c| *c.borrow_mut() = Some(on_status));
+    }
+
+    pub fn toggle_orca_realtime(&self) {
+        let next = !self.orca_realtime.get_untracked();
+        self.orca_realtime.set(next);
+        if next {
+            self.notify("Live OrcaSlicer sync enabled");
+            self.sync_to_orca(false);
+        } else {
+            if orca_has_bridge() {
+                orca_cancel_debounce();
+            }
+            self.notify("Live OrcaSlicer sync paused");
+        }
+    }
+
+    pub fn pull_from_orca(&self) {
+        if !orca_has_bridge() {
+            self.notify("OrcaSlicer Live Bridge client unavailable");
+            return;
+        }
+        let st = *self;
+        let on_ok = Closure::<dyn FnMut(String, js_sys::Uint8Array, String)>::new(
+            move |filename: String, bytes_js: js_sys::Uint8Array, size_hdr: String| {
+                let mut bytes = vec![0u8; bytes_js.length() as usize];
+                bytes_js.copy_to(&mut bytes);
+                st.orca_connected.set(true);
+                st.import_bytes(&filename, &bytes);
+                if !size_hdr.is_empty() {
+                    st.notify(format!("Pulled {filename} from OrcaSlicer ({size_hdr} mm)"));
+                } else {
+                    st.notify(format!("Pulled {filename} from OrcaSlicer"));
+                }
+            },
+        );
+        let st_err = *self;
+        let on_err = Closure::<dyn FnMut(String)>::new(move |err: String| {
+            st_err.notify(format!("Could not pull model from OrcaSlicer: {err}"));
+        });
+        orca_pull_plate_model(ORCA_BRIDGE_URL, on_ok.as_ref(), on_err.as_ref());
+        ORCA_PULL_OK_CB.with(|c| *c.borrow_mut() = Some(on_ok));
+        ORCA_PULL_ERR_CB.with(|c| *c.borrow_mut() = Some(on_err));
+    }
+
+    pub fn sync_to_orca(&self, quiet: bool) {
+        if !orca_has_bridge() {
+            if !quiet {
+                self.notify("OrcaSlicer Live Bridge client unavailable");
+            }
+            return;
+        }
+        let opts = self.export_opts.get_untracked();
+        let payload = ENGINE.with(|e| {
+            let st = e.borrow();
+            let posed = st.posed_mesh.as_ref()?;
+            let mut body = Vec::new();
+            let mut tines = Vec::new();
+            let mut sup = Vec::new();
+            for f in &st.built_fins {
+                body.extend_from_slice(&f.body_tris);
+                tines.extend_from_slice(&f.tine_tris);
+                sup.extend_from_slice(&f.body_tris);
+                sup.extend_from_slice(&f.tine_tris);
+            }
+            let fin_tris_f32 = tris_to_flat_f32(&sup);
+            let stab = analyze_stability(posed, &st.session.printer, &st.built_fins);
+            let fins_stl = if !sup.is_empty() && (!quiet || sup.len() <= 15_000) {
+                export_binary_stl(&st.session.model_name, &[], &sup)
+            } else {
+                Vec::new()
+            };
+            let threemf = if !quiet {
+                export_threemf(
+                    &st.session.model_name,
+                    &posed.triangles,
+                    &body,
+                    &tines,
+                    &opts,
+                    if opts.embed_session {
+                        Some(&st.session)
+                    } else {
+                        None
+                    },
+                )
+                .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let fc = &st.session.fin_config;
+            let pr = &st.session.printer;
+            let meta = serde_json::json!({
+                "model_name": st.session.model_name,
+                "model_size_mm": stab.size_mm,
+                "fin_count": stab.fin_count,
+                "tine_count": stab.tine_count,
+                "support_mass_g": stab.support_mass_g,
+                "force_match": false,
+                "fin_config": {
+                    "material": pr.material.label(),
+                    "wall_lines": pr.wall_lines,
+                    "breakaway_gap": fc.breakaway_gap,
+                    "tines_enabled": fc.tines_enabled,
+                    "tine_spacing": fc.tine_spacing,
+                    "grip_from_z": fc.grip_from_z,
+                    "brace_depth_pct": fc.brace_depth_pct,
+                    "uncapped_depth": fc.uncapped_depth,
+                    "round_feet": fc.round_feet,
+                    "cross_ribs_enabled": fc.cross_ribs_enabled,
+                    "cross_rib_above_mm": fc.cross_rib_above_mm,
+                    "tine_contact_offset": fc.tine_contact_offset,
+                },
+            });
+            Some((
+                meta.to_string(),
+                fin_tris_f32,
+                threemf,
+                fins_stl,
+                stab.fin_count,
+            ))
+        });
+
+        let Some((meta_json, fin_tris, threemf, fins_stl, fin_count)) = payload else {
+            if !quiet {
+                self.notify("Load a model before syncing to OrcaSlicer");
+            }
+            return;
+        };
+
+        self.orca_syncing.set(true);
+        let st_ok = *self;
+        let on_ok = Closure::<dyn FnMut(String)>::new(move |resp_json: String| {
+            st_ok.orca_syncing.set(false);
+            st_ok.orca_connected.set(true);
+            st_ok
+                .orca_last_sync
+                .set(Some(format!("{fin_count} fin(s)")));
+            if !quiet {
+                let msg = serde_json::from_str::<serde_json::Value>(&resp_json)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("message")
+                            .and_then(|m| m.as_str())
+                            .map(ToOwned::to_owned)
+                    })
+                    .unwrap_or_else(|| format!("Synced {fin_count} fin(s) to OrcaSlicer"));
+                st_ok.notify(msg);
+            }
+        });
+        let st_err = *self;
+        let on_err = Closure::<dyn FnMut(String)>::new(move |err: String| {
+            st_err.orca_syncing.set(false);
+            st_err.orca_connected.set(false);
+            if !quiet {
+                st_err.notify(format!(
+                    "OrcaSlicer Live Bridge offline — open VertiFins tab in OrcaSlicer and click Start Live Bridge ({err})"
+                ));
+            }
+        });
+        orca_push_sync(
+            ORCA_BRIDGE_URL,
+            &meta_json,
+            &fin_tris,
+            &threemf,
+            &fins_stl,
+            on_ok.as_ref(),
+            on_err.as_ref(),
+        );
+        ORCA_SYNC_OK_CB.with(|c| *c.borrow_mut() = Some(on_ok));
+        ORCA_SYNC_ERR_CB.with(|c| *c.borrow_mut() = Some(on_err));
+    }
+
     fn handle_hover(&self, face_index: usize, pt: [f64; 3]) {
         let mode = match self.tool_mode.get_untracked() {
             ToolMode::PlaceSway => FinMode::Sway,
@@ -994,6 +1215,14 @@ impl AppState {
         }
         self.can_undo.set(can_u);
         self.can_redo.set(can_r);
+        if self.orca_realtime.get_untracked() && orca_has_bridge() {
+            let st = *self;
+            let cb = Closure::<dyn FnMut()>::new(move || {
+                st.sync_to_orca(true);
+            });
+            orca_schedule_debounce(300.0, cb.as_ref());
+            ORCA_DEBOUNCE_CB.with(|c| *c.borrow_mut() = Some(cb));
+        }
     }
 }
 

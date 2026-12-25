@@ -1,4 +1,4 @@
-"""Self-contained dark studio HTML UIs for OrcaSlicer config tab and dock panel."""
+"""Self-contained dark studio HTML UIs for OrcaSlicer config tab, dock panel, and VertiFins top tab."""
 
 from __future__ import annotations
 
@@ -32,27 +32,59 @@ body {
   background: var(--bg);
   color: var(--text);
 }
-h1, h2, h3 { margin: 0 0 8px 0; font-weight: 600; }
-h1 { font-size: 14px; display: flex; align-items: center; gap: 6px; }
+body.page-mode {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 18px 22px;
+}
+.page-grid {
+  display: block;
+}
+body.page-mode .page-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(340px, 0.9fr);
+  gap: 14px;
+  align-items: start;
+}
+@media (max-width: 820px) {
+  body.page-mode .page-grid { grid-template-columns: 1fr; }
+}
+h1, h2, h3 { margin: 0 0 6px 0; font-weight: 600; }
+h1 { font-size: 14px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+body.page-mode h1 { font-size: 18px; }
 .badge {
   font-size: 10px;
   font-weight: 700;
-  padding: 2px 6px;
+  padding: 2px 7px;
   border-radius: 999px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 .badge-accent { background: rgba(45, 212, 191, 0.16); color: var(--accent); border: 1px solid rgba(45, 212, 191, 0.35); }
+.badge-ok { background: rgba(34, 197, 94, 0.16); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.35); }
+.badge-muted { background: rgba(139, 155, 180, 0.14); color: var(--muted); border: 1px solid var(--border); }
 .badge-low { background: rgba(34, 197, 94, 0.15); color: #4ade80; }
 .badge-moderate { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
 .badge-high { background: rgba(249, 115, 22, 0.2); color: #fb923c; }
 .badge-critical { background: rgba(244, 63, 94, 0.2); color: #fb7185; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); display: inline-block; }
+.dot.on { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
 .section {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 10px;
+  padding: 11px 12px;
   margin-bottom: 10px;
+}
+.section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 .section-title {
   font-size: 11px;
@@ -60,7 +92,7 @@ h1 { font-size: 14px; display: flex; align-items: center; gap: 6px; }
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--muted);
-  margin-bottom: 8px;
+  margin: 0;
 }
 .card {
   background: var(--card);
@@ -135,6 +167,7 @@ button.primary {
   color: #06221f;
 }
 button.primary:hover:not(:disabled) { background: var(--accent); color: #051b18; }
+button.danger:hover:not(:disabled) { border-color: var(--danger); color: #fda4af; }
 .full { width: 100%; margin-top: 6px; }
 .status {
   font-size: 11px;
@@ -144,7 +177,7 @@ button.primary:hover:not(:disabled) { background: var(--accent); color: #051b18;
   border: 1px solid rgba(45, 212, 191, 0.25);
   color: #ccfbf1;
   word-break: break-word;
-  margin-top: 6px;
+  margin-top: 7px;
 }
 .status.err {
   background: rgba(244, 63, 94, 0.12);
@@ -161,6 +194,10 @@ button.primary:hover:not(:disabled) { background: var(--accent); color: #051b18;
   padding: 5px 6px;
   word-break: break-all;
   margin-top: 6px;
+}
+.synced-card {
+  border-color: rgba(45, 212, 191, 0.45);
+  background: rgba(20, 184, 166, 0.08);
 }
 """
 
@@ -216,6 +253,7 @@ _FORM_HTML = """
   </label>
 </div>
 <div class="checks">
+  <label class="check"><input id="cfg-use_synced_fins" type="checkbox"> Use synced custom Web Studio fins during Slice</label>
   <label class="check"><input id="cfg-tines_enabled" type="checkbox"> Enable breakaway tines</label>
   <label class="check"><input id="cfg-round_feet" type="checkbox"> Round bed foot corners</label>
   <label class="check"><input id="cfg-cross_ribs_enabled" type="checkbox"> Sheared outer cross-ribs on tall fins</label>
@@ -228,11 +266,16 @@ _FORM_HTML = """
 
 _FORM_JS = """
 const BOOL_KEYS = [
-  "tines_enabled", "round_feet", "cross_ribs_enabled", "uncapped_depth",
+  "use_synced_fins", "tines_enabled", "round_feet", "cross_ribs_enabled", "uncapped_depth",
   "only_when_risky", "separate_tines_material", "separate_objects_3mf"
 ];
 const NUM_KEYS = [
   "tine_spacing", "grip_from_z", "brace_depth_pct", "cross_rib_above_mm", "tine_contact_offset"
+];
+const ALL_FIELD_IDS = [
+  "cfg-material", "cfg-mode", "cfg-kiss_mode", "cfg-breakaway_gap", "cfg-wall_lines",
+  ...NUM_KEYS.map((k) => "cfg-" + k),
+  ...BOOL_KEYS.map((k) => "cfg-" + k),
 ];
 function setForm(cfg) {
   const c = Object.assign({}, DEFAULTS, cfg || {});
@@ -282,10 +325,10 @@ def build_config_ui_html() -> str:
 <body>
   <div class="section">
     <h1>VertiFins <span class="badge badge-accent">Config</span></h1>
-    <div class="muted">Configure breakaway vertical-side fin defaults for OrcaSlicer. Preset overrides take priority over shared dock-panel settings.</div>
+    <div class="muted">Configure breakaway vertical-side fin defaults for OrcaSlicer. Preset overrides take priority over shared tab/panel settings.</div>
   </div>
   <div class="section">
-    <div class="section-title">Parameters</div>
+    <div class="section-title" style="margin-bottom:8px">Parameters</div>
     {_FORM_HTML}
     <div class="btn-row">
       <button class="primary" id="btn-save">Save Config</button>
@@ -312,7 +355,9 @@ try {{
 }}
 document.getElementById("btn-save").onclick = () => {{
   try {{
-    const ok = window.orca.saveConfig(readForm());
+    const cfg = readForm();
+    cfg._updated_at = Date.now() / 1000;
+    const ok = window.orca.saveConfig(cfg);
     showStatus(ok === false ? "Save failed — check values." : "Saved VertiFins configuration.", ok === false);
   }} catch (e) {{
     showStatus("Save error: " + e, true);
@@ -324,9 +369,11 @@ document.getElementById("btn-reset").onclick = () => setForm(DEFAULTS);
 </html>"""
 
 
-def build_dock_panel_html() -> str:
-    """Return self-contained docked panel HTML communicating via window.orca.postMessage/onMessage."""
+def build_dock_panel_html(is_page: bool = False) -> str:
+    """Return self-contained UI HTML for both the top-level VertiFins tab and docked panel."""
     defaults_json = json.dumps(DEFAULT_CONFIG)
+    body_cls = "page-mode" if is_page else "dock-mode"
+    web_url = "https://pannawat2008.github.io/vertifins/"
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -334,40 +381,82 @@ def build_dock_panel_html() -> str:
 <title>VertiFins Studio</title>
 <style>{_BASE_CSS}</style>
 </head>
-<body>
+<body class="{body_cls}">
   <div class="section">
-    <h1>VertiFins <span class="badge badge-accent" id="ver-badge">OrcaSlicer</span></h1>
-    <div class="muted" id="mode-note">Loading plate analysis…</div>
+    <h1>
+      VertiFins
+      <span class="badge badge-accent" id="ver-badge">v0.2.0</span>
+      <span class="badge badge-muted" id="bridge-pill"><span class="dot" id="bridge-dot"></span><span id="bridge-label">Bridge Offline</span></span>
+    </h1>
+    <div class="muted" id="mode-note">Loading live build-plate analysis…</div>
   </div>
 
-  <div class="section">
-    <div class="section-title">Plate Objects</div>
-    <div id="objects-list"><div class="muted">No objects analyzed yet.</div></div>
-  </div>
+  <div class="page-grid">
+    <div>
+      <div class="section">
+        <div class="section-head">
+          <div class="section-title">Live Web Studio Bridge</div>
+        </div>
+        <div class="muted">Connects <b>{web_url}</b> directly to this OrcaSlicer session over <code>127.0.0.1</code> for 1-click &amp; realtime two-way fin sync.</div>
+        <div class="btn-row">
+          <button class="primary" id="btn-bridge-toggle">Start Live Bridge</button>
+          <button id="btn-copy-web-url">Copy Web Studio URL</button>
+        </div>
+      </div>
 
-  <div class="section">
-    <div class="section-title">Fin Parameters</div>
-    {_FORM_HTML}
-    <div class="btn-row">
-      <button id="btn-analyze">Re-Analyze Plate</button>
-      <button id="btn-save">Save (Sync to Slice)</button>
+      <div class="section synced-card" id="synced-section" style="display:none">
+        <div class="section-head">
+          <div class="section-title" style="color:var(--accent)">Synced Custom Web Fins</div>
+          <span class="badge badge-accent">Active</span>
+        </div>
+        <div id="synced-info" class="advice"></div>
+        <div class="btn-row">
+          <button id="btn-clear-synced" class="danger">Clear (Use Auto-Fins)</button>
+          <button id="btn-analyze-top">Refresh Plate</button>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-head">
+          <div class="section-title">Plate Objects (Realtime)</div>
+          <button id="btn-analyze" style="padding:3px 8px;font-size:10px">Refresh</button>
+        </div>
+        <div id="objects-list"><div class="muted">No objects analyzed yet.</div></div>
+      </div>
     </div>
-    <button class="primary full" id="btn-export">Export 3MF + Fins STL</button>
-    <button class="full" id="btn-add-part" disabled>Add Fins to Plate (Nightly / 2.6+)</button>
-    <div class="btn-row">
-      <button id="btn-copy-path">Copy Export Path</button>
-      <button id="btn-open-dir">Open Exports Folder</button>
+
+    <div>
+      <div class="section">
+        <div class="section-head">
+          <div class="section-title">Fin Parameters (Auto-Syncs)</div>
+          <span class="muted" id="sync-indicator">Saved</span>
+        </div>
+        {_FORM_HTML}
+        <button class="primary full" id="btn-sync-now" style="margin-top:10px">Sync Fins Now</button>
+        <div class="btn-row">
+          <button id="btn-export">Export 3MF + STL</button>
+          <button id="btn-add-part" disabled>Add Fins (Nightly)</button>
+        </div>
+        <div class="btn-row">
+          <button id="btn-copy-path">Copy Export Path</button>
+          <button id="btn-open-dir">Open Exports Folder</button>
+        </div>
+        <div id="status" class="status" style="display:none"></div>
+        <div id="export-path" class="path-box" style="display:none"></div>
+      </div>
     </div>
-    <div id="status" class="status" style="display:none"></div>
-    <div id="export-path" class="path-box" style="display:none"></div>
   </div>
 
 <script>
 const DEFAULTS = {defaults_json};
+const WEB_STUDIO_URL = "{web_url}";
 {_FORM_JS}
 let lastExportDir = "";
 let lastExportPath = "";
 let hasTools = false;
+let bridgeRunning = false;
+let autoSyncTimer = null;
+let applyingRemote = false;
 
 function riskClass(level) {{
   const l = String(level || "").toLowerCase();
@@ -393,25 +482,69 @@ function showStatus(msg, isErr) {{
   el.style.display = "block";
 }}
 
+function copyText(text, okMsg) {{
+  if (navigator.clipboard && navigator.clipboard.writeText) {{
+    navigator.clipboard.writeText(text).then(
+      () => showStatus(okMsg),
+      () => showStatus("Copy manually: " + text)
+    );
+  }} else {{
+    showStatus("Copy manually: " + text);
+  }}
+}}
+
 function renderState(msg) {{
+  if (!msg) return;
   if (msg.version) {{
     document.getElementById("ver-badge").textContent = "v" + msg.version;
   }}
   if (msg.config) {{
+    applyingRemote = true;
     setForm(msg.config);
+    applyingRemote = false;
   }}
+  bridgeRunning = !!msg.bridge_running;
+  const pill = document.getElementById("bridge-pill");
+  const dot = document.getElementById("bridge-dot");
+  const lbl = document.getElementById("bridge-label");
+  const toggleBtn = document.getElementById("btn-bridge-toggle");
+  if (bridgeRunning) {{
+    pill.className = "badge badge-ok";
+    dot.className = "dot on";
+    lbl.textContent = "127.0.0.1:" + (msg.bridge_port || 47123);
+    toggleBtn.textContent = "Stop Bridge";
+    toggleBtn.className = "danger";
+  }} else {{
+    pill.className = "badge badge-muted";
+    dot.className = "dot";
+    lbl.textContent = "Bridge Offline";
+    toggleBtn.textContent = "Start Live Bridge";
+    toggleBtn.className = "primary";
+  }}
+
+  const syncedSec = document.getElementById("synced-section");
+  if (msg.synced) {{
+    syncedSec.style.display = "block";
+    const s = msg.synced;
+    document.getElementById("synced-info").textContent =
+      (s.model_name || "Model") + " — " + (s.fin_count || 0) + " fin(s), " +
+      (s.tine_count || 0) + " tines (~" + Number(s.support_mass_g || 0).toFixed(1) + " g) ready for Slice Plate.";
+  }} else {{
+    syncedSec.style.display = "none";
+  }}
+
   hasTools = !!msg.has_tools;
   const addBtn = document.getElementById("btn-add-part");
   addBtn.disabled = !hasTools;
-  addBtn.textContent = hasTools ? "Add Fins to Plate (1-Click)" : "Add Fins to Plate (Nightly / 2.6+)";
+  addBtn.textContent = hasTools ? "Add Fins (1-Click)" : "Add Fins (Nightly)";
   document.getElementById("mode-note").textContent = hasTools
-    ? "Direct part_add tool available — click Add Fins to attach directly in Prepare."
-    : "OrcaSlicer v2.5.4 mode: enable 'VertiFins Auto-Fins (Slice)' for automatic slice-time fins, or drag exported .3mf/.stl into Prepare.";
+    ? "Direct part_add available — Sync Fins Now attaches fins directly in Prepare."
+    : "Parameter edits auto-sync to Slice Pipeline in real time. Enable 'VertiFins Auto-Fins (Slice)' under Process > Others > Slicing Pipeline Plugin.";
 
   const listEl = document.getElementById("objects-list");
   const items = msg.objects || [];
   if (!items.length) {{
-    listEl.innerHTML = '<div class="muted">Place a printable model on the plate and click Re-Analyze.</div>';
+    listEl.innerHTML = '<div class="muted">Place a printable model on the build plate to see live stability &amp; fin estimates.</div>';
   }} else {{
     listEl.innerHTML = items.map((o) => {{
       const s = o.summary || {{}};
@@ -445,6 +578,7 @@ function renderState(msg) {{
     pathEl.style.display = "block";
   }}
   if (msg.status) showStatus(msg.status, !!msg.error);
+  document.getElementById("sync-indicator").textContent = "Synced";
 }}
 
 function post(action, extra) {{
@@ -453,24 +587,41 @@ function post(action, extra) {{
   }}
 }}
 
+function scheduleAutoSync() {{
+  if (applyingRemote) return;
+  document.getElementById("sync-indicator").textContent = "Syncing…";
+  if (autoSyncTimer) clearTimeout(autoSyncTimer);
+  autoSyncTimer = setTimeout(() => {{
+    post("auto_sync_config", {{ config: readForm() }});
+  }}, 250);
+}}
+
+for (const id of ALL_FIELD_IDS) {{
+  const el = document.getElementById(id);
+  if (!el) continue;
+  el.addEventListener("change", scheduleAutoSync);
+  if (el.tagName === "INPUT" && el.type === "number") {{
+    el.addEventListener("input", scheduleAutoSync);
+  }}
+}}
+
 if (window.orca && window.orca.onMessage) {{
   window.orca.onMessage(renderState);
 }}
 
+document.getElementById("btn-bridge-toggle").onclick = () => post("toggle_bridge");
+document.getElementById("btn-copy-web-url").onclick = () => copyText(WEB_STUDIO_URL, "Copied Web Studio URL.");
+document.getElementById("btn-clear-synced").onclick = () => post("clear_synced");
+document.getElementById("btn-analyze-top").onclick = () => post("analyze", {{ config: readForm() }});
 document.getElementById("btn-analyze").onclick = () => post("analyze", {{ config: readForm() }});
-document.getElementById("btn-save").onclick = () => post("save_config", {{ config: readForm() }});
+document.getElementById("btn-sync-now").onclick = () => post("sync_now", {{ config: readForm() }});
 document.getElementById("btn-export").onclick = () => post("export", {{ config: readForm() }});
 document.getElementById("btn-add-part").onclick = () => post("add_part_tools", {{ config: readForm() }});
 document.getElementById("btn-open-dir").onclick = () => post("open_exports_dir");
-document.getElementById("btn-copy-path").onclick = async () => {{
+document.getElementById("btn-copy-path").onclick = () => {{
   const target = lastExportPath || lastExportDir;
-  if (!target) {{ showStatus("No export path yet — click Export first.", true); return; }}
-  try {{
-    await navigator.clipboard.writeText(target);
-    showStatus("Copied path to clipboard.");
-  }} catch (_e) {{
-    showStatus("Copy from box below: " + target);
-  }}
+  if (!target) {{ showStatus("No export path yet — click Sync Fins Now first.", true); return; }}
+  copyText(target, "Copied export path to clipboard.");
 }};
 
 setForm(DEFAULTS);

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import importlib
 import json
 import math
@@ -10,6 +11,8 @@ import struct
 import sys
 import threading
 import types
+import urllib.error
+import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -191,6 +194,46 @@ def _build_mock_orca(storage_dir: Path, with_tools: bool = False, tool_error: st
 
     script.ScriptPluginCapabilityBase = ScriptPluginCapabilityBase
     orca.script = script
+
+    # orca.pages
+    pages = types.ModuleType("orca.pages")
+
+    class PagesPluginCapabilityBase(PythonPluginBase):
+        def __init__(self):
+            super().__init__()
+            self.page_messages: list[Any] = []
+
+        def get_type(self) -> str:
+            return "Pages"
+
+        def get_icon(self) -> str:
+            return ""
+
+        def get_ui(self) -> str:
+            return ""
+
+        def post_message(self, data: Any) -> None:
+            self.page_messages.append(data)
+
+    pages.PagesPluginCapabilityBase = PagesPluginCapabilityBase
+    orca.pages = pages
+
+    class LifecycleEvent:
+        def __init__(self, name: str):
+            self.name = name
+
+        ObjectAdded = None
+        ObjectDeleted = None
+        ObjectTransformed = None
+        ObjectChanged = None
+        SliceStarted = None
+
+    LifecycleEvent.ObjectAdded = LifecycleEvent("ObjectAdded")
+    LifecycleEvent.ObjectDeleted = LifecycleEvent("ObjectDeleted")
+    LifecycleEvent.ObjectTransformed = LifecycleEvent("ObjectTransformed")
+    LifecycleEvent.ObjectChanged = LifecycleEvent("ObjectChanged")
+    LifecycleEvent.SliceStarted = LifecycleEvent("SliceStarted")
+    orca.LifecycleEvent = LifecycleEvent
 
     # orca.host
     host = types.ModuleType("orca.host")
@@ -492,6 +535,7 @@ def load_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setitem(sys.modules, "orca.host.plugin", mock.host.plugin)
         monkeypatch.setitem(sys.modules, "orca.slicing", mock.slicing)
         monkeypatch.setitem(sys.modules, "orca.script", mock.script)
+        monkeypatch.setitem(sys.modules, "orca.pages", mock.pages)
         for mod_name in list(sys.modules):
             if mod_name == "vertifins_orca" or mod_name.startswith("vertifins_orca."):
                 if mod_name != "vertifins_orca._core":
@@ -566,24 +610,32 @@ def test_registration_and_capability_metadata(load_plugin):
 
     inst = mock.plugin_cls[0]()
     inst.register_capabilities()
-    assert len(mock.registered) == 2
+    assert len(mock.registered) == 3
 
     names = []
     for cap_cls in mock.registered:
         cap = cap_cls()
         name = cap.get_name()
         assert name and ";" not in name
-        assert isinstance(cap.get_default_config(), dict)
-        assert cap.has_config_ui() is True
-        ui_html = cap.get_config_ui()
-        assert "window.orca.getConfig" in ui_html
-        assert "window.orca.saveConfig" in ui_html
-        assert "http://" not in ui_html and "https://" not in ui_html
+        if cap.get_type() == "Pages":
+            assert cap.get_icon() == ""
+            page_html = cap.get_ui()
+            assert "window.orca.postMessage" in page_html
+            assert "Start Live Bridge" in page_html
+            assert "src=\"http" not in page_html and "href=\"http" not in page_html
+        else:
+            assert isinstance(cap.get_default_config(), dict)
+            assert cap.has_config_ui() is True
+            ui_html = cap.get_config_ui()
+            assert "window.orca.getConfig" in ui_html
+            assert "window.orca.saveConfig" in ui_html
+            assert "http://" not in ui_html and "https://" not in ui_html
         names.append(name)
 
     assert "VertiFins Auto-Fins (Slice)" in names
     assert "VertiFins Add Fins" in names
-    assert pkg._core.core_version() == "0.1.0"
+    assert "VertiFins" in names
+    assert pkg._core.core_version() == "0.2.0"
 
 
 def test_slicing_pipeline_pos_slice_injects_fins_and_respects_guards(load_plugin):
@@ -690,7 +742,9 @@ def test_script_capability_v254_exports_and_dock_panel(load_plugin):
     assert len(mock.notifications) == 1
 
     panel = mock.panels[0]
-    assert "http://" not in panel.html and "https://" not in panel.html
+    assert 'src="http' not in panel.html and 'href="http' not in panel.html
+    assert "Start Live Bridge" in panel.html
+    assert "Sync Fins Now" in panel.html
     panel.on_message({"action": "ready"})
     assert panel.messages, "panel should receive state after ready"
     state = panel.messages[-1]
@@ -765,3 +819,279 @@ def test_script_capability_nightly_tools_runs_off_ui_thread_and_falls_back(load_
         threading.Event().wait(0.05)
     assert mock2.notifications
     assert "fallback" in mock2.notifications[-1][1].lower()
+
+
+def _box_tris_f32_bytes(w: float, d: float, h: float, offset=(0.0, 0.0, 0.0)) -> bytes:
+    verts, tris = _make_box_mesh(w, d, h, offset=offset)
+    return verts[tris].reshape(-1).astype(np.float32).tobytes()
+
+
+def test_live_bridge_http_sync_and_page_capability(load_plugin):
+    pkg, mock = load_plugin(with_tools=True)
+    verts, tris = _make_box_mesh(40.0, 8.0, 120.0, offset=(-20.0, -4.0, 0.0))
+    mobj = mock._helpers.MockModelObject("Blade Sync", verts, tris)
+    mock.host._mock_model = mock._helpers.MockModel([mobj])
+
+    page_cap = pkg.VertiFinsPageCapability()
+    page_cap.on_load()
+    page_cap.on_message(json.dumps({"action": "ready"}))
+    assert page_cap.page_messages, "page should receive initial state on ready"
+    assert page_cap.page_messages[-1]["objects"][0]["name"] == "Blade Sync"
+
+    bridge = pkg.get_bridge(mock)
+    ok, msg = bridge.start(0)
+    assert ok, msg
+    base = f"http://127.0.0.1:{bridge.port}"
+    try:
+        # 1) OPTIONS preflight carries CORS + Private Network Access headers.
+        req_opt = urllib.request.Request(
+            f"{base}/sync",
+            method="OPTIONS",
+            headers={
+                "Origin": "https://pannawat2008.github.io",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Private-Network": "true",
+            },
+        )
+        with urllib.request.urlopen(req_opt, timeout=5) as resp:
+            assert resp.status == 204
+            assert resp.headers.get("Access-Control-Allow-Origin") == "*"
+            assert resp.headers.get("Access-Control-Allow-Private-Network") == "true"
+
+        # 2) GET /status exposes active plate snapshot.
+        with urllib.request.urlopen(f"{base}/status", timeout=5) as resp:
+            assert resp.status == 200
+            status = json.loads(resp.read().decode("utf-8"))
+            assert status["ok"] is True
+            assert status["running"] is True
+            assert status["version"] == "0.2.0"
+            assert status["active_model"]["name"] == "Blade Sync"
+            assert resp.headers.get("Access-Control-Allow-Private-Network") == "true"
+
+        # 3) GET /plate-model returns a valid binary STL + sanitized headers.
+        with urllib.request.urlopen(f"{base}/plate-model", timeout=5) as resp:
+            assert resp.status == 200
+            stl_bytes = resp.read()
+            tri_count = struct.unpack("<I", stl_bytes[80:84])[0]
+            assert tri_count == len(tris)
+            assert len(stl_bytes) == 84 + tri_count * 50
+            assert resp.headers.get("X-VertiFins-Model-Name") == "Blade%20Sync"
+            assert resp.headers.get("X-VertiFins-Model-Size")
+
+        # 4) POST /sync persists synced fin triangles, updates settings, notifies page, and runs part_add.
+        fin_tris = _box_tris_f32_bytes(4.0, 20.0, 90.0, offset=(-2.0, 4.0, 0.0))
+        fins_stl = _make_fins_stl_bytes(fin_tris)
+        payload = {
+            "model_name": "Blade Sync",
+            "model_size_mm": [40.0, 8.0, 120.0],
+            "fin_count": 2,
+            "tine_count": 14,
+            "support_mass_g": 4.2,
+            "fin_tris_b64": base64.b64encode(fin_tris).decode("ascii"),
+            "fins_stl_b64": base64.b64encode(fins_stl).decode("ascii"),
+            "fin_config": {"material": "PETG", "tine_spacing": 8.0},
+        }
+        req_sync = urllib.request.Request(
+            f"{base}/sync",
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req_sync, timeout=5) as resp:
+            assert resp.status == 200
+            body = json.loads(resp.read().decode("utf-8"))
+            assert body["ok"] is True
+            assert body["fin_count"] == 2
+            assert body["part_added"] is True
+            assert Path(body["stl_path"]).is_file()
+
+        synced_dir = Path(mock.host.plugin.storage()) / "synced"
+        assert (synced_dir / "synced_fins.json").is_file()
+        assert (synced_dir / "synced_fin_tris.bin").read_bytes() == fin_tris
+
+        settings = json.loads((Path(mock.host.plugin.storage()) / "settings.json").read_text("utf-8"))
+        assert settings["material"] == "PETG"
+        assert settings["tine_spacing"] == 8.0
+        assert settings["use_synced_fins"] is True
+
+        assert page_cap.page_messages[-1]["synced"]["fin_count"] == 2
+        assert mock.tool_calls and mock.tool_calls[-1][0] == "part_add"
+        assert mock.tool_calls[-1][2] is False, "part_add must run off UI thread"
+
+        # 5) POST /clear-sync clears synced files and updates page state.
+        req_clear = urllib.request.Request(f"{base}/clear-sync", data=b"", method="POST")
+        with urllib.request.urlopen(req_clear, timeout=5) as resp:
+            assert resp.status == 200
+        assert not (synced_dir / "synced_fins.json").exists()
+        assert page_cap.page_messages[-1]["synced"] is None
+    finally:
+        page_cap.on_unload()
+        assert not bridge.running
+
+
+def _make_fins_stl_bytes(fin_tris_f32: bytes) -> bytes:
+    tri_count = len(fin_tris_f32) // 36
+    out = bytearray(80)
+    out += struct.pack("<I", tri_count)
+    arr = np.frombuffer(fin_tris_f32, dtype=np.float32).reshape((tri_count, 3, 3))
+    for tri in arr:
+        out += struct.pack("<3f", 0.0, 0.0, 1.0)
+        for v in tri:
+            out += struct.pack("<3f", float(v[0]), float(v[1]), float(v[2]))
+        out += struct.pack("<H", 0)
+    return bytes(out)
+
+
+def test_synced_fins_pos_slice_and_mismatch_fallback(load_plugin):
+    pkg, mock = load_plugin()
+    slice_cap = pkg.VertiFinsSliceCapability()
+
+    verts, tris = _make_box_mesh(40.0, 8.0, 120.0, offset=(-20.0, -4.0, 0.0))
+    mobj = mock._helpers.MockModelObject("TallBlade", verts, tris)
+    layers = _make_part_layers(40.0, 8.0, 120.0, step=2.0, mock=mock)
+    pobj = mock._helpers.MockPrintObject(mobj, np.eye(4), layers)
+
+    slice_cfg = {
+        "nozzle_diameter": "0.4",
+        "layer_height": "0.2",
+        "initial_layer_print_height": "0.2",
+        "wall_loops": "2",
+        "filament_type": "PLA",
+        "filament_density": "1.24",
+    }
+    ctx = types.SimpleNamespace(
+        step=mock.slicing.Step.posSlice,
+        cancelled=lambda: False,
+        object=pobj,
+        config_value=lambda k: slice_cfg.get(k),
+    )
+
+    # Save size-matched synced custom fin positioned beside the blade.
+    fin_tris = _box_tris_f32_bytes(4.0, 20.0, 90.0, offset=(-2.0, 4.5, 0.0))
+    pkg.config_store.save_synced_fins(
+        mock,
+        {
+            "model_name": "TallBlade",
+            "model_size_mm": [40.0, 8.0, 120.0],
+            "fin_count": 1,
+            "tine_count": 8,
+            "support_mass_g": 2.5,
+            "force_match": False,
+        },
+        fin_tris,
+    )
+    res_synced = slice_cap.execute(ctx)
+    assert res_synced.status == mock.PluginResult.Success, res_synced.message
+    assert "synced 1 fin(s)" in res_synced.message
+    assert any(l.make_slices_calls > 0 for l in layers)
+
+    # Mismatched size must fall back cleanly to auto-generated fins.
+    pkg.config_store.save_synced_fins(
+        mock,
+        {
+            "model_name": "OtherPart",
+            "model_size_mm": [90.0, 90.0, 30.0],
+            "fin_count": 1,
+            "tine_count": 4,
+            "support_mass_g": 1.0,
+            "force_match": False,
+        },
+        fin_tris,
+    )
+    layers_fb = _make_part_layers(40.0, 8.0, 120.0, step=2.0, mock=mock)
+    pobj_fb = mock._helpers.MockPrintObject(mobj, np.eye(4), layers_fb)
+    ctx_fb = types.SimpleNamespace(
+        step=mock.slicing.Step.posSlice,
+        cancelled=lambda: False,
+        object=pobj_fb,
+        config_value=lambda k: slice_cfg.get(k),
+    )
+    res_fb = slice_cap.execute(ctx_fb)
+    assert res_fb.status == mock.PluginResult.Success, res_fb.message
+    assert "injected" in res_fb.message
+
+
+def test_lifecycle_event_realtime_and_ignores_slice_started(load_plugin):
+    pkg, mock = load_plugin()
+    page_cap = pkg.VertiFinsPageCapability()
+    page_cap.on_load()
+
+    calls = 0
+    orig_model = mock.host.model
+
+    def counting_model():
+        nonlocal calls
+        calls += 1
+        return orig_model()
+
+    mock.host.model = counting_model
+
+    # SliceStarted runs off the UI thread and must be ignored.
+    page_cap.on_lifecycle_event(mock.LifecycleEvent.SliceStarted, None)
+    assert calls == 0
+
+    # ObjectAdded refreshes the plate snapshot and pushes updated state to the tab.
+    verts, tris = _make_box_mesh(40.0, 8.0, 120.0, offset=(-20.0, -4.0, 0.0))
+    mobj = mock._helpers.MockModelObject("AddedBlade", verts, tris)
+    mock.host._mock_model = mock._helpers.MockModel([mobj])
+    page_cap.on_lifecycle_event(mock.LifecycleEvent.ObjectAdded, None)
+    assert calls == 1
+    assert page_cap.page_messages[-1]["objects"][0]["name"] == "AddedBlade"
+    page_cap.on_unload()
+
+
+def test_config_merge_latest_timestamp_precedence(load_plugin):
+    pkg, mock = load_plugin()
+    slice_cap = pkg.VertiFinsSliceCapability()
+    page_cap = pkg.VertiFinsPageCapability()
+    assert page_cap.get_default_config()["bridge_port"] == 47123
+
+    # Newer shared settings from Page tab auto_sync_config override default slice cap config.
+    page_cap.on_message(
+        json.dumps(
+            {
+                "action": "auto_sync_config",
+                "config": {"material": "PETG", "tine_spacing": 9.5},
+            }
+        )
+    )
+    eff1 = slice_cap._effective_config()
+    assert eff1["material"] == "PETG"
+    assert eff1["tine_spacing"] == 9.5
+
+    # Newer capability Config UI save (stamped with _updated_at) overrides settings.json.
+    shared_ts = float(pkg.config_store.load_shared_settings(mock).get("_updated_at", 0.0))
+    slice_cap.save_config(
+        json.dumps(
+            {
+                "material": "ASA",
+                "tine_spacing": 11.0,
+                "_updated_at": shared_ts + 5.0,
+            }
+        )
+    )
+    eff2 = slice_cap._effective_config()
+    assert eff2["material"] == "ASA"
+    assert eff2["tine_spacing"] == 11.0
+
+    # SyncBridge.start rollback leaves running=False if thread.start raises PermissionError.
+    bridge = pkg.get_bridge(mock)
+    orig_thread_cls = pkg.sync_bridge.threading.Thread
+
+    class FailThread:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise PermissionError("mock thread denied")
+
+    pkg.sync_bridge.threading.Thread = FailThread
+    try:
+        ok, err_msg = bridge.start(0)
+        assert ok is False
+        assert "Live Bridge thread" in err_msg
+        assert bridge.running is False
+    finally:
+        pkg.sync_bridge.threading.Thread = orig_thread_cls
+
+

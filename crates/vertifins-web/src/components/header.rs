@@ -134,6 +134,49 @@ pub fn Header(state: AppState) -> impl IntoView {
 
                 <div class="header-divider" />
 
+                <div class="orca-sync-group" role="group" aria-label="OrcaSlicer Live Sync">
+                    <button
+                        class="btn btn-orca"
+                        id="btn-sync-orca"
+                        title=move || {
+                            if state.orca_connected.get() {
+                                match state.orca_active_model.get() {
+                                    Some(m) => format!("Send current fins to OrcaSlicer Live Bridge (plate: {m})"),
+                                    None => "Send current fins to OrcaSlicer Live Bridge".to_string(),
+                                }
+                            } else {
+                                "Sync to OrcaSlicer (open VertiFins tab in OrcaSlicer and click Start Live Bridge)".to_string()
+                            }
+                        }
+                        on:click=move |_| state.sync_to_orca(false)
+                    >
+                        <span class=move || if state.orca_connected.get() { "orca-dot on" } else { "orca-dot" } aria-hidden="true" />
+                        {move || if state.orca_syncing.get() { "Syncing…" } else { "Sync to Orca" }}
+                    </button>
+                    <button
+                        class=move || if state.orca_realtime.get() { "btn btn-live active" } else { "btn btn-live" }
+                        id="btn-orca-realtime"
+                        aria-pressed=move || if state.orca_realtime.get() { "true" } else { "false" }
+                        title="Automatically push every fin edit to OrcaSlicer in real time"
+                        on:click=move |_| state.toggle_orca_realtime()
+                    >
+                        "Live"
+                    </button>
+                    <button
+                        class="btn"
+                        id="btn-pull-orca"
+                        title=move || match state.orca_active_model.get() {
+                            Some(m) => format!("Pull '{m}' from OrcaSlicer build plate"),
+                            None => "Pull active model from OrcaSlicer build plate".to_string(),
+                        }
+                        on:click=move |_| state.pull_from_orca()
+                    >
+                        "Pull"
+                    </button>
+                </div>
+
+                <div class="header-divider" />
+
                 <button
                     class="btn"
                     id="btn-export-stl"

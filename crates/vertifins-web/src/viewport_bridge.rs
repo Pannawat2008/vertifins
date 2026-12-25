@@ -1,4 +1,4 @@
-use js_sys::Float32Array;
+use js_sys::{Float32Array, Uint8Array};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlElement;
 
@@ -65,7 +65,54 @@ extern "C" {
     pub fn step_warm();
 
     #[wasm_bindgen(js_namespace = ["window", "VertiFinsStep"], js_name = readStepCallback)]
-    pub fn step_read_callback(bytes: &js_sys::Uint8Array, on_ok: &JsValue, on_err: &JsValue);
+    pub fn step_read_callback(bytes: &Uint8Array, on_ok: &JsValue, on_err: &JsValue);
+
+    #[wasm_bindgen(js_namespace = ["window", "VertiFinsOrcaSync"], js_name = pushSync)]
+    fn orca_push_sync_raw(
+        base_url: &str,
+        meta_json: &str,
+        fin_tris: &Float32Array,
+        threemf_bytes: &Uint8Array,
+        fins_stl_bytes: &Uint8Array,
+        on_ok: &JsValue,
+        on_err: &JsValue,
+    );
+
+    #[wasm_bindgen(js_namespace = ["window", "VertiFinsOrcaSync"], js_name = pullPlateModel)]
+    pub fn orca_pull_plate_model(base_url: &str, on_ok: &JsValue, on_err: &JsValue);
+
+    #[wasm_bindgen(js_namespace = ["window", "VertiFinsOrcaSync"], js_name = scheduleDebounce)]
+    pub fn orca_schedule_debounce(delay_ms: f64, cb: &JsValue);
+
+    #[wasm_bindgen(js_namespace = ["window", "VertiFinsOrcaSync"], js_name = cancelDebounce)]
+    pub fn orca_cancel_debounce();
+
+    #[wasm_bindgen(js_namespace = ["window", "VertiFinsOrcaSync"], js_name = startPolling)]
+    pub fn orca_start_polling(base_url: &str, interval_ms: f64, on_status: &JsValue);
+}
+
+pub fn orca_has_bridge() -> bool {
+    let Some(win) = web_sys::window() else {
+        return false;
+    };
+    let api = js_sys::Reflect::get(&win, &JsValue::from_str("VertiFinsOrcaSync"))
+        .unwrap_or(JsValue::UNDEFINED);
+    !api.is_undefined() && !api.is_null()
+}
+
+pub fn orca_push_sync(
+    base_url: &str,
+    meta_json: &str,
+    fin_tris: &[f32],
+    threemf_bytes: &[u8],
+    fins_stl_bytes: &[u8],
+    on_ok: &JsValue,
+    on_err: &JsValue,
+) {
+    let f = Float32Array::from(fin_tris);
+    let m = Uint8Array::from(threemf_bytes);
+    let s = Uint8Array::from(fins_stl_bytes);
+    orca_push_sync_raw(base_url, meta_json, &f, &m, &s, on_ok, on_err);
 }
 
 pub fn vp_set_model_mesh(

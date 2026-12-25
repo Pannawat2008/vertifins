@@ -1,10 +1,11 @@
-"""Shared configuration schema, persistence, and OrcaSlicer preset parsing."""
+"""Shared configuration schema, persistence, synced-fin storage, and OrcaSlicer preset parsing."""
 
 from __future__ import annotations
 
 import json
 import os
 import re
+import time
 from typing import Any
 
 DEFAULT_CONFIG: dict[str, Any] = {
@@ -25,6 +26,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "only_when_risky": False,
     "separate_tines_material": False,
     "separate_objects_3mf": True,
+    "bridge_port": 47123,
+    "bridge_enabled": False,
+    "use_synced_fins": True,
 }
 
 _FLOAT_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
@@ -47,6 +51,44 @@ def merge_config(*sources: dict[str, Any] | str | None) -> dict[str, Any]:
                 if key in DEFAULT_CONFIG:
                     merged[key] = val
     return sanitize_config(merged)
+
+
+def _parse_cfg_dict(src: dict[str, Any] | str | None) -> dict[str, Any]:
+    if not src:
+        return {}
+    if isinstance(src, str):
+        try:
+            data = json.loads(src)
+            return data if isinstance(data, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+    return src if isinstance(src, dict) else {}
+
+
+def _read_updated_at(src: dict[str, Any] | str | None) -> float:
+    data = _parse_cfg_dict(src)
+    raw = data.get("_updated_at")
+    try:
+        val = float(raw) if raw is not None else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+    return val if val > 0.0 else 0.0
+
+
+def merge_latest_config(
+    cap_cfg: dict[str, Any] | str | None,
+    shared_cfg: dict[str, Any] | str | None,
+) -> dict[str, Any]:
+    """Merge capability config and shared settings.json, letting the strictly newer _updated_at win."""
+    cap_dict = _parse_cfg_dict(cap_cfg)
+    shared_dict = _parse_cfg_dict(shared_cfg)
+    if not shared_dict:
+        return merge_config(cap_dict)
+    shared_ts = _read_updated_at(shared_dict)
+    cap_ts = _read_updated_at(cap_dict)
+    if shared_ts > cap_ts:
+        return merge_config(cap_dict, shared_dict)
+    return merge_config(shared_dict, cap_dict)
 
 
 def sanitize_config(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -83,6 +125,12 @@ def sanitize_config(cfg: dict[str, Any]) -> dict[str, Any]:
         except (TypeError, ValueError):
             out["wall_lines"] = None
 
+    try:
+        port = int(out.get("bridge_port", 47123))
+    except (TypeError, ValueError):
+        port = 47123
+    out["bridge_port"] = max(1024, min(65535, port))
+
     def _clamp_float(key: str, lo: float, hi: float, fallback: float) -> None:
         try:
             v = float(out.get(key, fallback))
@@ -104,6 +152,8 @@ def sanitize_config(cfg: dict[str, Any]) -> dict[str, Any]:
         "only_when_risky",
         "separate_tines_material",
         "separate_objects_3mf",
+        "bridge_enabled",
+        "use_synced_fins",
     ):
         out[bkey] = bool(out.get(bkey, DEFAULT_CONFIG[bkey]))
 
@@ -215,7 +265,7 @@ def extract_slicer_printer_params(get_value_fn, obj_get_value_fn=None) -> dict[s
 def build_core_config(user_cfg: dict[str, Any], slicer_params: dict[str, Any]) -> dict[str, Any]:
     """Combine plugin config with live OrcaSlicer preset parameters for `_core`."""
     cfg = sanitize_config(user_cfg)
-    payload: dict[str, Any] = {
+    return {
         "material": (
             slicer_params.get("detected_material", "PLA")
             if cfg["material"] == "auto"
@@ -248,7 +298,6 @@ def build_core_config(user_cfg: dict[str, Any], slicer_params: dict[str, Any]) -
         "separate_tines_material": cfg["separate_tines_material"],
         "separate_objects_3mf": cfg["separate_objects_3mf"],
     }
-    return payload
 
 
 def get_storage_dir(orca_mod) -> str | None:
@@ -282,9 +331,79 @@ def save_shared_settings(orca_mod, cfg: dict[str, Any]) -> bool:
         return False
     path = os.path.join(storage, "settings.json")
     clean = sanitize_config(cfg)
+    clean["_updated_at"] = time.time()
     try:
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(clean, fh, indent=2)
         return True
     except OSError:
         return False
+
+
+def _synced_dir(orca_mod) -> str | None:
+    storage = get_storage_dir(orca_mod)
+    if not storage:
+        return None
+    path = os.path.join(storage, "synced")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def save_synced_fins(orca_mod, meta: dict[str, Any], fin_tris_f32: bytes) -> dict[str, Any]:
+    """Atomically persist custom fin triangles synced from VertiFins Web Studio."""
+    sdir = _synced_dir(orca_mod)
+    if not sdir:
+        return dict(meta)
+    bin_path = os.path.join(sdir, "synced_fin_tris.bin")
+    bin_tmp = bin_path + ".tmp"
+    with open(bin_tmp, "wb") as fh:
+        fh.write(fin_tris_f32)
+    os.replace(bin_tmp, bin_path)
+
+    meta_out = dict(meta)
+    meta_out["fin_tri_bytes"] = len(fin_tris_f32)
+    meta_out["fin_tri_count"] = len(fin_tris_f32) // 36
+    meta_path = os.path.join(sdir, "synced_fins.json")
+    meta_tmp = meta_path + ".tmp"
+    with open(meta_tmp, "w", encoding="utf-8") as fh:
+        json.dump(meta_out, fh, indent=2)
+    os.replace(meta_tmp, meta_path)
+    return meta_out
+
+
+def load_synced_fins(orca_mod) -> tuple[dict[str, Any], bytes] | None:
+    """Load persisted custom fin metadata and raw float32 triangles, or None."""
+    storage = get_storage_dir(orca_mod)
+    if not storage:
+        return None
+    sdir = os.path.join(storage, "synced")
+    meta_path = os.path.join(sdir, "synced_fins.json")
+    bin_path = os.path.join(sdir, "synced_fin_tris.bin")
+    try:
+        with open(meta_path, "r", encoding="utf-8") as fh:
+            meta = json.load(fh)
+        with open(bin_path, "rb") as fh:
+            raw = fh.read()
+        if not isinstance(meta, dict):
+            return None
+        return meta, raw
+    except (OSError, ValueError):
+        return None
+
+
+def clear_synced_fins(orca_mod) -> bool:
+    """Remove persisted custom Web Studio fins so Step.posSlice reverts to auto-fins."""
+    storage = get_storage_dir(orca_mod)
+    if not storage:
+        return False
+    sdir = os.path.join(storage, "synced")
+    removed = False
+    for name in ("synced_fins.json", "synced_fin_tris.bin"):
+        path = os.path.join(sdir, name)
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+                removed = True
+        except OSError:
+            pass
+    return removed
