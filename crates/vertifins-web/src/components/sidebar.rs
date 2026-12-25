@@ -1,5 +1,7 @@
 use leptos::prelude::*;
-use vertifins_core::config::{DerivedDimensions, MaterialPreset, WALL_LINES_OPTIONS};
+use vertifins_core::config::{
+    DerivedDimensions, FinContactMode, MaterialPreset, WALL_LINES_OPTIONS,
+};
 use vertifins_core::fin_builder::FinMode;
 use vertifins_core::io::{MaterialExportFormat, MaterialExportMode};
 use vertifins_core::stability::RiskLevel;
@@ -104,9 +106,15 @@ pub fn Sidebar(state: AppState) -> impl IntoView {
                             sel_id.and_then(|id| list.into_iter().find(|f| f.id == id)).map(|fin| {
                                 let id = fin.id;
                                 let eff_depth = fin.overrides.depth_pct.unwrap_or(state.fin_config.get().brace_depth_pct);
+                                let eff_th = fin.overrides.fin_thickness_mm.unwrap_or(0.0);
                                 let eff_spacing = fin.overrides.tine_spacing.unwrap_or(state.fin_config.get().tine_spacing);
                                 let eff_grip = fin.overrides.grip_from_z.unwrap_or(state.fin_config.get().grip_from_z);
                                 let max_depth = fin.mode.max_depth_pct();
+                                let contact_lbl = if fin.contact_mode == FinContactMode::Continuous {
+                                    "Full Seam".to_string()
+                                } else {
+                                    format!("{} tines", fin.tine_count)
+                                };
                                 view! {
                                     <div class="selected-box">
                                         <div class="row">
@@ -141,6 +149,35 @@ pub fn Sidebar(state: AppState) -> impl IntoView {
                                         </div>
 
                                         <div class="slider-row">
+                                            <span class="row-label">"Thickness"</span>
+                                            <input
+                                                id="override-thickness"
+                                                type="range"
+                                                min="0.00"
+                                                max="4.00"
+                                                step="0.05"
+                                                prop:value=format!("{eff_th:.2}")
+                                                on:input=move |ev| {
+                                                    if let Some(v) = parse_f64(ev) {
+                                                        state.update_fin_override_live(id, |ov, _| {
+                                                            ov.fin_thickness_mm = if v > 0.0 { Some(v) } else { None };
+                                                        });
+                                                    }
+                                                }
+                                                on:change=move |ev| {
+                                                    if let Some(v) = parse_f64(ev) {
+                                                        state.update_fin_override(id, |ov, _| {
+                                                            ov.fin_thickness_mm = if v > 0.0 { Some(v) } else { None };
+                                                        });
+                                                    }
+                                                }
+                                            />
+                                            <span class="slider-val">
+                                                {if eff_th <= 0.0 { "Auto".to_string() } else { format!("{eff_th:.2}mm") }}
+                                            </span>
+                                        </div>
+
+                                        <div class="slider-row">
                                             <span class="row-label">"Depth %"</span>
                                             <input
                                                 id="override-depth"
@@ -149,6 +186,11 @@ pub fn Sidebar(state: AppState) -> impl IntoView {
                                                 max=max_depth.to_string()
                                                 step="1"
                                                 prop:value=eff_depth.round().to_string()
+                                                on:input=move |ev| {
+                                                    if let Some(v) = parse_f64(ev) {
+                                                        state.update_fin_override_live(id, |ov, _| ov.depth_pct = Some(v));
+                                                    }
+                                                }
                                                 on:change=move |ev| {
                                                     if let Some(v) = parse_f64(ev) {
                                                         state.update_fin_override(id, |ov, _| ov.depth_pct = Some(v));
@@ -166,6 +208,11 @@ pub fn Sidebar(state: AppState) -> impl IntoView {
                                                 max="20"
                                                 step="0.5"
                                                 prop:value=format!("{eff_spacing:.1}")
+                                                on:input=move |ev| {
+                                                    if let Some(v) = parse_f64(ev) {
+                                                        state.update_fin_override_live(id, |ov, _| ov.tine_spacing = Some(v));
+                                                    }
+                                                }
                                                 on:change=move |ev| {
                                                     if let Some(v) = parse_f64(ev) {
                                                         state.update_fin_override(id, |ov, _| ov.tine_spacing = Some(v));
@@ -183,6 +230,11 @@ pub fn Sidebar(state: AppState) -> impl IntoView {
                                                 max="150"
                                                 step="2"
                                                 prop:value=eff_grip.round().to_string()
+                                                on:input=move |ev| {
+                                                    if let Some(v) = parse_f64(ev) {
+                                                        state.update_fin_override_live(id, |ov, _| ov.grip_from_z = Some(v));
+                                                    }
+                                                }
                                                 on:change=move |ev| {
                                                     if let Some(v) = parse_f64(ev) {
                                                         state.update_fin_override(id, |ov, _| ov.grip_from_z = Some(v));
@@ -194,11 +246,11 @@ pub fn Sidebar(state: AppState) -> impl IntoView {
 
                                         <div class="muted-hint">
                                             {format!(
-                                                "Height {:.1} mm · Base {:.1} mm · Th {:.2} mm · {} tines{}",
+                                                "H {:.1} mm · Base {:.1} mm · T {:.2} mm · {}{}",
                                                 fin.height,
                                                 fin.depth,
                                                 fin.thickness,
-                                                fin.tine_count,
+                                                contact_lbl,
                                                 if fin.cross_ribs > 0 { format!(" · {} cross-ribs", fin.cross_ribs) } else { String::new() }
                                             )}
                                         </div>
@@ -223,6 +275,11 @@ pub fn Sidebar(state: AppState) -> impl IntoView {
                                         {list.into_iter().map(|f| {
                                             let fid = f.id;
                                             let is_sel = sel == Some(fid);
+                                            let contact_txt = if f.contact_mode == FinContactMode::Continuous {
+                                                "Full Seam".to_string()
+                                            } else {
+                                                format!("{} tines", f.tine_count)
+                                            };
                                             view! {
                                                 <div
                                                     class=if is_sel { "fin-item selected" } else { "fin-item" }
@@ -233,7 +290,7 @@ pub fn Sidebar(state: AppState) -> impl IntoView {
                                                             {format!("#{fid} {} {}", if f.auto_placed { "Auto" } else { "Manual" }, if f.mode == FinMode::Anchor { "Anchor" } else { "Sway" })}
                                                         </span>
                                                         <span class="fin-item-sub">
-                                                            {format!("H {:.0}mm · D {:.0}mm · {} tines", f.height, f.depth, f.tine_count)}
+                                                            {format!("H {:.0}mm · T {:.2}mm · {contact_txt}", f.height, f.thickness)}
                                                         </span>
                                                     </div>
                                                     <button
@@ -345,6 +402,27 @@ pub fn Sidebar(state: AppState) -> impl IntoView {
                 <Show when=move || sec_cal.get()>
                     <div class="panel-body">
                         <div class="row">
+                            <span class="row-label">"Contact"</span>
+                            <div class="seg-group" style="width:196px;">
+                                {FinContactMode::all().into_iter().map(|cm| {
+                                    let btn_id = match cm {
+                                        FinContactMode::Continuous => "btn-contact-continuous",
+                                        FinContactMode::Tines => "btn-contact-tines",
+                                    };
+                                    view! {
+                                        <button
+                                            id=btn_id
+                                            class=move || if state.fin_config.get().contact_mode == cm { "seg-btn active" } else { "seg-btn" }
+                                            on:click=move |_| state.update_printer(|_, g| g.contact_mode = cm)
+                                        >
+                                            {cm.label()}
+                                        </button>
+                                    }
+                                }).collect_view()}
+                            </div>
+                        </div>
+
+                        <div class="row">
                             <span class="row-label">"Material"</span>
                             <div class="seg-group" style="width:170px;">
                                 {MaterialPreset::all().into_iter().map(|m| {
@@ -383,10 +461,11 @@ pub fn Sidebar(state: AppState) -> impl IntoView {
 
                         <div class="row">
                             <span class="row-label">"Wall lines"</span>
-                            <div class="seg-group" style="width:170px;">
+                            <div class="seg-group" style="width:196px;">
                                 {WALL_LINES_OPTIONS.into_iter().map(|wl| {
                                     view! {
                                         <button
+                                            id=format!("btn-wall-{wl}")
                                             class=move || if state.printer.get().wall_lines == wl { "seg-btn active" } else { "seg-btn" }
                                             disabled=move || !DerivedDimensions::wall_lines_fit(wl, state.printer.get().nozzle_mm)
                                             on:click=move |_| state.update_printer(|p, _| p.wall_lines = wl)
@@ -396,6 +475,62 @@ pub fn Sidebar(state: AppState) -> impl IntoView {
                                     }
                                 }).collect_view()}
                             </div>
+                        </div>
+
+                        <div class="slider-row">
+                            <span class="row-label">"Fin thickness"</span>
+                            <input
+                                id="slider-fin-thickness"
+                                type="range"
+                                min="0.00"
+                                max="4.00"
+                                step="0.05"
+                                prop:value=move || format!("{:.2}", state.fin_config.get().fin_thickness_mm)
+                                on:input=move |ev| {
+                                    if let Some(v) = parse_f64(ev) {
+                                        state.update_printer_live(|_, g| g.fin_thickness_mm = v);
+                                    }
+                                }
+                                on:change=move |ev| {
+                                    if let Some(v) = parse_f64(ev) {
+                                        state.update_printer(|_, g| g.fin_thickness_mm = v);
+                                    }
+                                }
+                            />
+                            <span class="slider-val" id="val-fin-thickness">
+                                {move || {
+                                    let p = state.printer.get();
+                                    let g = state.fin_config.get();
+                                    if g.fin_thickness_mm <= 0.0 {
+                                        format!("Auto ({:.2})", DerivedDimensions::compute(&p, &g).base_wall_th)
+                                    } else {
+                                        format!("{:.2}mm", g.fin_thickness_mm)
+                                    }
+                                }}
+                            </span>
+                        </div>
+
+                        <div class="slider-row">
+                            <span class="row-label">"Wall overlap"</span>
+                            <input
+                                id="slider-seam-overlap"
+                                type="range"
+                                min="0.00"
+                                max="0.60"
+                                step="0.05"
+                                prop:value=move || format!("{:.2}", state.fin_config.get().seam_overlap_mm)
+                                on:input=move |ev| {
+                                    if let Some(v) = parse_f64(ev) {
+                                        state.update_printer_live(|_, g| g.seam_overlap_mm = v);
+                                    }
+                                }
+                                on:change=move |ev| {
+                                    if let Some(v) = parse_f64(ev) {
+                                        state.update_printer(|_, g| g.seam_overlap_mm = v);
+                                    }
+                                }
+                            />
+                            <span class="slider-val">{move || format!("{:.2}mm", state.fin_config.get().seam_overlap_mm)}</span>
                         </div>
 
                         <div class="row-grow">
@@ -436,11 +571,17 @@ pub fn Sidebar(state: AppState) -> impl IntoView {
                         <div class="slider-row">
                             <span class="row-label">"Gap"</span>
                             <input
+                                id="slider-gap"
                                 type="range"
-                                min="0.10"
+                                min="0.00"
                                 max="0.50"
                                 step="0.01"
                                 prop:value=move || format!("{:.2}", state.fin_config.get().breakaway_gap)
+                                on:input=move |ev| {
+                                    if let Some(v) = parse_f64(ev) {
+                                        state.update_printer_live(|_, g| g.breakaway_gap = v);
+                                    }
+                                }
                                 on:change=move |ev| {
                                     if let Some(v) = parse_f64(ev) {
                                         state.update_printer(|_, g| g.breakaway_gap = v);
@@ -453,11 +594,17 @@ pub fn Sidebar(state: AppState) -> impl IntoView {
                         <div class="slider-row">
                             <span class="row-label">"Brace depth"</span>
                             <input
+                                id="slider-depth"
                                 type="range"
                                 min="5"
                                 max="50"
                                 step="1"
                                 prop:value=move || format!("{:.0}", state.fin_config.get().brace_depth_pct.min(50.0))
+                                on:input=move |ev| {
+                                    if let Some(v) = parse_f64(ev) {
+                                        state.update_printer_live(|_, g| g.brace_depth_pct = v);
+                                    }
+                                }
                                 on:change=move |ev| {
                                     if let Some(v) = parse_f64(ev) {
                                         state.update_printer(|_, g| g.brace_depth_pct = v);
@@ -470,11 +617,17 @@ pub fn Sidebar(state: AppState) -> impl IntoView {
                         <div class="slider-row">
                             <span class="row-label">"Tine step"</span>
                             <input
+                                id="slider-tine-step"
                                 type="range"
                                 min="2"
                                 max="20"
                                 step="0.5"
                                 prop:value=move || format!("{:.1}", state.fin_config.get().tine_spacing)
+                                on:input=move |ev| {
+                                    if let Some(v) = parse_f64(ev) {
+                                        state.update_printer_live(|_, g| g.tine_spacing = v);
+                                    }
+                                }
                                 on:change=move |ev| {
                                     if let Some(v) = parse_f64(ev) {
                                         state.update_printer(|_, g| g.tine_spacing = v);
@@ -487,11 +640,17 @@ pub fn Sidebar(state: AppState) -> impl IntoView {
                         <div class="slider-row">
                             <span class="row-label">"Grip from Z"</span>
                             <input
+                                id="slider-grip-z"
                                 type="range"
                                 min="0"
                                 max="120"
                                 step="2"
                                 prop:value=move || format!("{:.0}", state.fin_config.get().grip_from_z)
+                                on:input=move |ev| {
+                                    if let Some(v) = parse_f64(ev) {
+                                        state.update_printer_live(|_, g| g.grip_from_z = v);
+                                    }
+                                }
                                 on:change=move |ev| {
                                     if let Some(v) = parse_f64(ev) {
                                         state.update_printer(|_, g| g.grip_from_z = v);
@@ -548,7 +707,7 @@ pub fn Sidebar(state: AppState) -> impl IntoView {
                 <Show when=move || sec_export.get()>
                     <div class="panel-body">
                         <label class="check-row">
-                            <span>"Separate objects (cleaner break)"</span>
+                            <span>"Separate objects (no perimeter fuse)"</span>
                             <input
                                 type="checkbox"
                                 prop:checked=move || state.export_opts.get().separate_objects

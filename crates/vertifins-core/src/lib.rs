@@ -11,7 +11,8 @@ pub mod spatial;
 pub mod stability;
 
 pub use config::{
-    DerivedDimensions, FinGlobalConfig, LayerSchedule, MaterialPreset, PrinterConfig,
+    DerivedDimensions, FinContactMode, FinGlobalConfig, LayerSchedule, MaterialPreset,
+    PrinterConfig,
 };
 pub use fin_builder::{
     build_vertical_fin, place_fin_at_face, rebuild_fin_placement, BuiltFin, FinMode, FinOverride,

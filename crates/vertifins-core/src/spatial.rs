@@ -359,9 +359,9 @@ pub fn kiss_ends(
     const TRIM_Z: f64 = 0.01;
     const STEP: f64 = 0.1;
 
-    let contact = contact_offset.clamp(-0.2, 0.2);
+    let contact = contact_offset.clamp(-1.0, 0.5);
     let lo0 = -back + TRIM_MIN;
-    let far = 2.0 * reach;
+    let far = (2.0 * reach).max(-contact + 0.5);
 
     let probe = |s: f64, z: f64| -> f64 {
         let px = ox - ay * s;
@@ -377,6 +377,25 @@ pub fn kiss_ends(
                 }
             }
             hi
+        };
+        let clamp_into_wall = |entry: f64| -> f64 {
+            let target = entry - contact;
+            if contact >= 0.0 || is_in(target) {
+                return target;
+            }
+            // Wall is thinner than requested inward overlap: bisect to wall exit and stop at 45%.
+            let mut lo = entry;
+            let mut hi = target;
+            for _ in 0..10 {
+                let mid = 0.5 * (lo + hi);
+                if is_in(mid) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let wall_t = (lo - entry).max(0.0);
+            entry + (wall_t * 0.45).clamp(0.02, -contact)
         };
 
         let hi = if is_in(far) {
@@ -397,14 +416,14 @@ pub fn kiss_ends(
                 return if prev == lo0 && is_in(lo0) {
                     lo0
                 } else {
-                    bisect(prev, d, 10) - contact
+                    clamp_into_wall(bisect(prev, d, 10))
                 };
             }
             prev = d;
             d += STEP;
         }
         match hi {
-            Some(_) => e - contact,
+            Some(_) => clamp_into_wall(e),
             None => reach,
         }
     };

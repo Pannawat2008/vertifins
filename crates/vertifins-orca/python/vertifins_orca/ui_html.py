@@ -203,6 +203,12 @@ button.danger:hover:not(:disabled) { border-color: var(--danger); color: #fda4af
 
 _FORM_HTML = """
 <div class="grid2">
+  <label class="field">Contact Mode
+    <select id="cfg-contact_mode">
+      <option value="continuous">Connected Line (Full Seam)</option>
+      <option value="tines">Breakaway Tines (1-layer)</option>
+    </select>
+  </label>
   <label class="field">Material
     <select id="cfg-material">
       <option value="auto">Auto (from filament)</option>
@@ -218,8 +224,32 @@ _FORM_HTML = """
       <option value="anchor">Anchor / Doorstop (≤45°)</option>
     </select>
   </label>
+  <label class="field">Fin Thickness (mm, blank=auto)
+    <input id="cfg-fin_thickness_mm" type="number" step="0.05" min="0.30" max="6.00" placeholder="auto">
+  </label>
+  <label class="field">Wall Lines (auto or 1/2/3/4/6/8)
+    <select id="cfg-wall_lines">
+      <option value="">Auto (from preset)</option>
+      <option value="1">1 line (slim)</option>
+      <option value="2">2 lines</option>
+      <option value="3">3 lines</option>
+      <option value="4">4 lines</option>
+      <option value="6">6 lines</option>
+      <option value="8">8 lines</option>
+    </select>
+  </label>
+  <label class="field">Slice Kiss Mode
+    <select id="cfg-kiss_mode">
+      <option value="fused">Fuse Connected Line</option>
+      <option value="flush_zero">Flush Zero (0 µm)</option>
+      <option value="separate_wall">Separate Wall (5 µm)</option>
+    </select>
+  </label>
+  <label class="field">Wall Overlap (mm)
+    <input id="cfg-seam_overlap_mm" type="number" step="0.05" min="0.00" max="1.00">
+  </label>
   <label class="field">Breakaway Gap (mm, blank=auto)
-    <input id="cfg-breakaway_gap" type="number" step="0.05" min="0.05" max="0.80" placeholder="auto">
+    <input id="cfg-breakaway_gap" type="number" step="0.05" min="0.00" max="0.80" placeholder="auto">
   </label>
   <label class="field">Tine Spacing (mm)
     <input id="cfg-tine_spacing" type="number" step="0.5" min="1" max="40">
@@ -230,31 +260,16 @@ _FORM_HTML = """
   <label class="field">Grip From Z (mm)
     <input id="cfg-grip_from_z" type="number" step="1" min="0" max="500">
   </label>
-  <label class="field">Wall Lines (auto or 2/4/6/8)
-    <select id="cfg-wall_lines">
-      <option value="">Auto (from preset)</option>
-      <option value="2">2 lines</option>
-      <option value="4">4 lines</option>
-      <option value="6">6 lines</option>
-      <option value="8">8 lines</option>
-    </select>
-  </label>
-  <label class="field">Slice Kiss Mode
-    <select id="cfg-kiss_mode">
-      <option value="separate_wall">Separate Wall (5 µm)</option>
-      <option value="flush_zero">Flush Zero (0 µm)</option>
-    </select>
-  </label>
   <label class="field">Cross-Rib Above (mm)
     <input id="cfg-cross_rib_above_mm" type="number" step="5" min="25" max="500">
   </label>
   <label class="field">Tine Contact Offset (mm)
-    <input id="cfg-tine_contact_offset" type="number" step="0.005" min="-0.2" max="0.2">
+    <input id="cfg-tine_contact_offset" type="number" step="0.02" min="-0.60" max="0.20">
   </label>
 </div>
 <div class="checks">
   <label class="check"><input id="cfg-use_synced_fins" type="checkbox"> Use synced custom Web Studio fins during Slice</label>
-  <label class="check"><input id="cfg-tines_enabled" type="checkbox"> Enable breakaway tines</label>
+  <label class="check"><input id="cfg-tines_enabled" type="checkbox"> Enable breakaway tines (in Tines mode)</label>
   <label class="check"><input id="cfg-round_feet" type="checkbox"> Round bed foot corners</label>
   <label class="check"><input id="cfg-cross_ribs_enabled" type="checkbox"> Sheared outer cross-ribs on tall fins</label>
   <label class="check"><input id="cfg-uncapped_depth" type="checkbox"> Allow uncapped brace depth</label>
@@ -270,39 +285,54 @@ const BOOL_KEYS = [
   "only_when_risky", "separate_tines_material", "separate_objects_3mf"
 ];
 const NUM_KEYS = [
-  "tine_spacing", "grip_from_z", "brace_depth_pct", "cross_rib_above_mm", "tine_contact_offset"
+  "seam_overlap_mm", "tine_spacing", "grip_from_z", "brace_depth_pct", "cross_rib_above_mm", "tine_contact_offset"
 ];
 const ALL_FIELD_IDS = [
-  "cfg-material", "cfg-mode", "cfg-kiss_mode", "cfg-breakaway_gap", "cfg-wall_lines",
+  "cfg-contact_mode", "cfg-material", "cfg-mode", "cfg-kiss_mode",
+  "cfg-fin_thickness_mm", "cfg-breakaway_gap", "cfg-wall_lines",
   ...NUM_KEYS.map((k) => "cfg-" + k),
   ...BOOL_KEYS.map((k) => "cfg-" + k),
 ];
+function setFieldSafe(id, val) {
+  const el = document.getElementById(id);
+  if (!el || document.activeElement === el) return;
+  el.value = val;
+}
 function setForm(cfg) {
   const c = Object.assign({}, DEFAULTS, cfg || {});
-  document.getElementById("cfg-material").value = c.material || "auto";
-  document.getElementById("cfg-mode").value = c.mode || "auto";
-  document.getElementById("cfg-kiss_mode").value = c.kiss_mode || "separate_wall";
-  document.getElementById("cfg-breakaway_gap").value = c.breakaway_gap == null ? "" : c.breakaway_gap;
-  document.getElementById("cfg-wall_lines").value = c.wall_lines == null ? "" : String(c.wall_lines);
+  setFieldSafe("cfg-contact_mode", c.contact_mode || "continuous");
+  setFieldSafe("cfg-material", c.material || "auto");
+  setFieldSafe("cfg-mode", c.mode || "auto");
+  setFieldSafe("cfg-kiss_mode", c.kiss_mode || "fused");
+  setFieldSafe("cfg-fin_thickness_mm", c.fin_thickness_mm == null ? "" : c.fin_thickness_mm);
+  setFieldSafe("cfg-breakaway_gap", c.breakaway_gap == null ? "" : c.breakaway_gap);
+  setFieldSafe("cfg-wall_lines", c.wall_lines == null ? "" : String(c.wall_lines));
   for (const k of NUM_KEYS) {
-    document.getElementById("cfg-" + k).value = c[k];
+    setFieldSafe("cfg-" + k, c[k]);
   }
   for (const k of BOOL_KEYS) {
-    document.getElementById("cfg-" + k).checked = !!c[k];
+    const el = document.getElementById("cfg-" + k);
+    if (el && document.activeElement !== el) el.checked = !!c[k];
   }
 }
 function readForm() {
+  const thRaw = document.getElementById("cfg-fin_thickness_mm").value.trim();
   const gapRaw = document.getElementById("cfg-breakaway_gap").value.trim();
   const wlRaw = document.getElementById("cfg-wall_lines").value.trim();
+  const thVal = thRaw === "" ? null : parseFloat(thRaw);
+  const gapVal = gapRaw === "" ? null : parseFloat(gapRaw);
   const out = {
+    contact_mode: document.getElementById("cfg-contact_mode").value,
     material: document.getElementById("cfg-material").value,
     mode: document.getElementById("cfg-mode").value,
     kiss_mode: document.getElementById("cfg-kiss_mode").value,
-    breakaway_gap: gapRaw === "" ? null : parseFloat(gapRaw),
+    fin_thickness_mm: thVal === null || !Number.isFinite(thVal) ? null : thVal,
+    breakaway_gap: gapVal === null || !Number.isFinite(gapVal) ? null : gapVal,
     wall_lines: wlRaw === "" ? null : parseInt(wlRaw, 10),
   };
   for (const k of NUM_KEYS) {
-    out[k] = parseFloat(document.getElementById("cfg-" + k).value);
+    const v = parseFloat(document.getElementById("cfg-" + k).value);
+    if (Number.isFinite(v)) out[k] = v;
   }
   for (const k of BOOL_KEYS) {
     out[k] = document.getElementById("cfg-" + k).checked;
@@ -385,7 +415,7 @@ def build_dock_panel_html(is_page: bool = False) -> str:
   <div class="section">
     <h1>
       VertiFins
-      <span class="badge badge-accent" id="ver-badge">v0.2.0</span>
+      <span class="badge badge-accent" id="ver-badge">v0.3.0</span>
       <span class="badge badge-muted" id="bridge-pill"><span class="dot" id="bridge-dot"></span><span id="bridge-label">Bridge Offline</span></span>
     </h1>
     <div class="muted" id="mode-note">Loading live build-plate analysis…</div>
@@ -561,7 +591,7 @@ function renderState(msg) {{
           '<div class="metric"><div class="lbl">Bed Contact</div><div class="val">' + Number(s.bed_contact_area_mm2 || 0).toFixed(0) + ' mm²</div></div>' +
           '<div class="metric"><div class="lbl">Slenderness</div><div class="val">' + Number(s.slenderness_ratio || 0).toFixed(1) + '×</div></div>' +
           '<div class="metric"><div class="lbl">Fins</div><div class="val">' + (s.fin_count || 0) + '</div></div>' +
-          '<div class="metric"><div class="lbl">Tines</div><div class="val">' + (s.tine_count || 0) + '</div></div>' +
+          '<div class="metric"><div class="lbl">' + (s.contact_mode === "continuous" ? "Thickness" : "Tines") + '</div><div class="val">' + (s.contact_mode === "continuous" ? Number(s.fin_thickness_mm || 0).toFixed(2) + ' mm' : (s.tine_count || 0)) + '</div></div>' +
           '<div class="metric"><div class="lbl">Mass</div><div class="val">' + Number(s.support_mass_g || 0).toFixed(1) + ' g</div></div>' +
         '</div>' +
         '<div class="advice">' + escapeHtml(s.advice || s.message || "") + escapeHtml(fileNote) + '</div>' +

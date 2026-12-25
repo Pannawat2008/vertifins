@@ -14,6 +14,7 @@ import orca
 from . import _core
 from .config_store import (
     DEFAULT_CONFIG,
+    _read_updated_at,
     build_core_config,
     clear_synced_fins,
     extract_slicer_printer_params,
@@ -29,9 +30,29 @@ from .mesh_extract import (
     extract_model_object_tris,
     extract_print_object_tris,
 )
-from .poly_ops import merge_and_clip_layer_fins
+from .poly_ops import apply_layer_fins
 from .sync_bridge import get_bridge
 from .ui_html import build_config_ui_html, build_dock_panel_html
+
+_GEOM_KEYS = (
+    "material",
+    "mode",
+    "contact_mode",
+    "fin_thickness_mm",
+    "wall_lines",
+    "breakaway_gap",
+    "seam_overlap_mm",
+    "tine_spacing",
+    "grip_from_z",
+    "brace_depth_pct",
+    "kiss_mode",
+    "tines_enabled",
+    "tine_contact_offset",
+    "round_feet",
+    "cross_ribs_enabled",
+    "cross_rib_above_mm",
+    "uncapped_depth",
+)
 
 _SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _UI_LIFECYCLE_EVENTS = {
@@ -331,13 +352,24 @@ class _StudioController:
             elif action in ("auto_sync_config", "save_config"):
                 cfg = merge_config(current_cfg, incoming_cfg)
                 cfg["bridge_enabled"] = self._bridge.running
+                switched_auto = False
+                if isinstance(incoming_cfg, dict) and load_synced_fins(orca) is not None:
+                    if any(cfg.get(k) != current_cfg.get(k) for k in _GEOM_KEYS):
+                        cfg["use_synced_fins"] = False
+                        switched_auto = True
                 cap.save_config(json.dumps(cfg))
-                save_shared_settings(orca, cfg)
-                note = (
-                    "Auto-synced settings with Slice Pipeline."
-                    if action == "auto_sync_config"
-                    else "Saved settings & synced with Slice Pipeline."
-                )
+                save_shared_settings(orca, cfg, source="orca_ui")
+                if switched_auto:
+                    note = (
+                        "Applied OrcaSlicer settings (switched to live Auto-Fins) "
+                        "— click Slice Plate to update Preview."
+                    )
+                else:
+                    note = (
+                        "Auto-synced settings with Slice Pipeline."
+                        if action == "auto_sync_config"
+                        else "Saved settings & synced with Slice Pipeline."
+                    )
                 state = self.analyze_or_export(cfg, do_export=False, status_override=note)
                 self._broadcast(state)
             elif action == "analyze":
@@ -347,8 +379,11 @@ class _StudioController:
             elif action in ("sync_now", "export"):
                 cfg = merge_config(current_cfg, incoming_cfg)
                 cfg["bridge_enabled"] = self._bridge.running
+                if isinstance(incoming_cfg, dict) and load_synced_fins(orca) is not None:
+                    if any(cfg.get(k) != current_cfg.get(k) for k in _GEOM_KEYS):
+                        cfg["use_synced_fins"] = False
                 cap.save_config(json.dumps(cfg))
-                save_shared_settings(orca, cfg)
+                save_shared_settings(orca, cfg, source="orca_ui")
                 state = self.analyze_or_export(cfg, do_export=True)
                 self._broadcast(state)
                 if action == "sync_now" and self.has_tools() and state.get("total_fins", 0) > 0:
@@ -544,7 +579,9 @@ class VertiFinsSliceCapability(orca.slicing.SlicingPipelineCapabilityBase):
             loaded = load_synced_fins(orca)
             if loaded is not None:
                 s_meta, fin_tris_f32 = loaded
-                if fin_tris_f32:
+                cap_ts = _read_updated_at(self.get_config())
+                synced_ts = float(s_meta.get("synced_at", 0.0) or 0.0)
+                if fin_tris_f32 and not (cap_ts > synced_ts):
                     probe_json, probe_loops = _core.slice_synced_fins(
                         obj_name,
                         tris_bytes,
@@ -586,7 +623,7 @@ class VertiFinsSliceCapability(orca.slicing.SlicingPipelineCapabilityBase):
                     f"{obj_name}: {summary.get('message', 'No fins placed')}"
                 )
 
-        kiss_mode = user_cfg.get("kiss_mode", "separate_wall")
+        kiss_mode = user_cfg.get("kiss_mode", "fused")
         modified_layers = 0
         for layer_idx, raw_loops in layer_loops:
             if ctx.cancelled():
@@ -597,18 +634,15 @@ class VertiFinsSliceCapability(orca.slicing.SlicingPipelineCapabilityBase):
             regions = layer.regions()
             if not regions:
                 continue
-            fin_exes = merge_and_clip_layer_fins(
+            if apply_layer_fins(
                 raw_loops,
-                layer.lslices(),
+                layer,
+                regions[0],
                 scale_per_mm,
                 kiss_mode,
                 orca.host,
-            )
-            if not fin_exes:
-                continue
-            regions[0].slices.append(fin_exes, orca.host.SurfaceType.stInternal)
-            layer.make_slices()
-            modified_layers += 1
+            ):
+                modified_layers += 1
 
         if modified_layers == 0:
             return orca.ExecutionResult.skipped(f"{obj_name}: no non-empty fin layers after clipping")
@@ -691,7 +725,7 @@ class VertiFinsScriptCapability(orca.script.ScriptPluginCapabilityBase):
         )
 
     def execute(self):
-        cfg = merge_config(self.get_config(), load_shared_settings(orca))
+        cfg = merge_latest_config(self.get_config(), load_shared_settings(orca))
         save_shared_settings(orca, cfg)
         state = self._ctrl.analyze_or_export(cfg, do_export=True)
         self._open_or_show_panel()

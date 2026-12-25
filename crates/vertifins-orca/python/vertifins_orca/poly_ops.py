@@ -90,3 +90,72 @@ def merge_and_clip_layer_fins(
 
     clipped = _subtract_obstacles(merged, obstacles) if obstacles else merged
     return [ex for ex in clipped if ex.area() >= min_area_scaled]
+
+
+def apply_layer_fins(
+    raw_loops: list[list[tuple[int, int]]],
+    layer,
+    region,
+    scale_per_mm: float,
+    kiss_mode: str,
+    host_mod,
+) -> bool:
+    """Apply fin polygons onto a live OrcaSlicer layer in fused, flush_zero, or separate_wall mode."""
+    min_area_scaled = (0.05 * scale_per_mm) ** 2
+    built: list = []
+    for loop in raw_loops:
+        if len(loop) < 3:
+            continue
+        arr = np.asarray(loop, dtype=np.int64)
+        try:
+            ex = host_mod.ExPolygon(arr)
+        except Exception:
+            continue
+        if ex.area() <= 0:
+            continue
+        built.append(ex)
+    if not built:
+        return False
+
+    if kiss_mode == "fused":
+        part_exes: list = []
+        surfaces = getattr(region.slices, "surfaces", None)
+        if surfaces:
+            for surf in surfaces:
+                src = getattr(surf, "expolygon", None)
+                if src is None:
+                    continue
+                try:
+                    cloned = host_mod.ExPolygon(src.contour, src.holes)
+                    if cloned.is_valid() and abs(cloned.area()) > 0:
+                        part_exes.append(cloned)
+                except Exception:
+                    continue
+        if not part_exes:
+            for src in layer.lslices():
+                try:
+                    cloned = host_mod.ExPolygon(src.contour, src.holes)
+                    if cloned.is_valid() and abs(cloned.area()) > 0:
+                        part_exes.append(cloned)
+                except Exception:
+                    continue
+        merged = _union_all_ex(part_exes + built)
+        merged = [ex for ex in merged if ex.area() >= min_area_scaled]
+        if not merged:
+            return False
+        region.slices.set(merged, host_mod.SurfaceType.stInternal)
+        layer.make_slices()
+        return True
+
+    fin_exes = merge_and_clip_layer_fins(
+        raw_loops,
+        layer.lslices(),
+        scale_per_mm,
+        kiss_mode,
+        host_mod,
+    )
+    if not fin_exes:
+        return False
+    region.slices.append(fin_exes, host_mod.SurfaceType.stInternal)
+    layer.make_slices()
+    return True

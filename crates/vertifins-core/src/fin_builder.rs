@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::clash::{fin_body_plan, fins_clash, plan_hull, RibLevel};
-use crate::config::{DerivedDimensions, FinGlobalConfig, PrinterConfig};
+use crate::config::{DerivedDimensions, FinContactMode, FinGlobalConfig, PrinterConfig, TH_MAX};
 use crate::mesh::{
     extrude_prism, loft_quad, ribbon_solid, rounded_polygon, signed_volume, Aabb, PosedMesh, Tri,
 };
@@ -54,11 +54,14 @@ impl FinMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FinOverride {
     pub max_height: Option<f64>,
     pub depth_pct: Option<f64>,
     pub tine_spacing: Option<f64>,
     pub grip_from_z: Option<f64>,
+    pub fin_thickness_mm: Option<f64>,
+    pub contact_mode: Option<FinContactMode>,
     pub round_feet: Option<bool>,
     pub tines_enabled: Option<bool>,
     pub uncapped_depth: Option<bool>,
@@ -92,6 +95,7 @@ impl FinRefusal {
 pub struct BuiltFin {
     pub id: u64,
     pub mode: FinMode,
+    pub contact_mode: FinContactMode,
     pub auto_placed: bool,
     pub body_tris: Vec<Tri>,
     pub tine_tris: Vec<Tri>,
@@ -122,6 +126,9 @@ impl BuiltFin {
 
 #[derive(Debug, Clone)]
 struct ResolvedFinSettings {
+    contact_mode: FinContactMode,
+    fin_thickness_mm: Option<f64>,
+    seam_overlap_mm: f64,
     tines: bool,
     layer_h: f64,
     gap: f64,
@@ -156,6 +163,12 @@ impl ResolvedFinSettings {
             .unwrap_or(g.brace_depth_pct)
             .clamp(5.0, max_pct);
         Self {
+            contact_mode: ov.contact_mode.unwrap_or(g.contact_mode),
+            fin_thickness_mm: ov
+                .fin_thickness_mm
+                .filter(|&v| v > 0.0 && v.is_finite())
+                .map(|v| v.clamp(0.30, TH_MAX)),
+            seam_overlap_mm: g.seam_overlap_mm,
             tines: ov.tines_enabled.unwrap_or(g.tines_enabled),
             layer_h: p.layer_height,
             gap: g.breakaway_gap,
@@ -364,7 +377,9 @@ pub fn build_vertical_fin(
     };
 
     let mut slab: Option<PartSlab> = None;
-    let mut th = dim.thickness_for_height(height);
+    let mut th = s
+        .fin_thickness_mm
+        .unwrap_or_else(|| dim.thickness_for_height(height));
     let mut s_in0 = 0.0;
     let mut s_in_slope = 0.0;
     let mut d0 = 0.0;
@@ -379,7 +394,9 @@ pub fn build_vertical_fin(
     let max_iters = if profiled { 12 } else { 6 };
 
     for _ in 0..max_iters {
-        th = dim.thickness_for_height(height);
+        th = s
+            .fin_thickness_mm
+            .unwrap_or_else(|| dim.thickness_for_height(height));
         let half = th * 0.5 + dim.tine_w;
         insets.clear();
         raw_insets.clear();
@@ -519,10 +536,12 @@ pub fn build_vertical_fin(
         };
 
         // Check rib body against overhanging model geometry via clipped triangles.
-        let rib_guard = if profiled {
-            0.05
+        let rib_guard = if s.gap <= 0.05 {
+            -(0.05 - s.gap).max(0.02)
+        } else if profiled {
+            0.05_f64.min(s.gap - 0.02)
         } else {
-            (s.gap - 0.02).max(0.05)
+            (s.gap - 0.02).max(0.02)
         };
         hit = f64::INFINITY;
         for i in 0..(heights.len() - 1) {
@@ -597,7 +616,7 @@ pub fn build_vertical_fin(
         patch,
         uc - foot_half_w - 0.2,
         uc + foot_half_w + 0.2,
-        s_in(0.0) - s.gap + 1e-4,
+        s_in(0.0) - s.gap + 0.02,
         s_foot_out + 0.1,
         -0.1,
         dim.foot_h + 0.2,
@@ -667,7 +686,7 @@ pub fn build_vertical_fin(
         &mut body_tris,
     );
 
-    // Build 1-layer horizontal kiss-tines snapped to exact slicer layer planes.
+    // Build contact geometry: continuous extruded-line seam (default) or discrete 1-layer tines.
     let mut tine_tris = Vec::new();
     let mut tine_z_levels = Vec::new();
     let mut tine_count = 0usize;
@@ -675,115 +694,241 @@ pub fn build_vertical_fin(
     let mut stilt_mm = 0.0;
     let mut warning = None;
 
-    if s.tines {
-        let z_start = (fz0 + 0.5).max(s.grip_from).max(dim.foot_h + 0.5);
-        let z_end = fz1.min(height) - 0.5;
-        if s.anchor && s.grip_from > 0.0 && s.grip_from >= z_end {
-            return Err(FinRefusal::new(
-                "Grip-from Z is above this anchor's top — lower it or click higher",
-            ));
-        }
-        let spacing = if s.anchor && z_end > z_start {
-            (2.0 * s.layer_h).max(s.spacing.min((z_end - z_start) / (MIN_TINES as f64 - 1.0)))
-        } else {
-            s.spacing
-        };
-        let mut last_layer_idx: Option<u32> = None;
-        let mut z = z_start;
-        while z <= z_end + 1e-6 {
-            let (layer_idx, bot, top) = sched.snap_z(z);
-            z += spacing;
-            if Some(layer_idx) == last_layer_idx {
-                continue;
-            }
-            if top > height || bot < dim.foot_h - 1e-6 {
-                if top > height {
-                    break;
-                }
-                continue;
-            }
-            last_layer_idx = Some(layer_idx);
-            let z_mid = 0.5 * (bot + top);
-            let Some(dev) = probe_at(z_mid) else {
-                continue;
+    match s.contact_mode {
+        FinContactMode::Continuous => {
+            let seam_w = dim.tine_w.min(th).max(0.25);
+            let half = seam_w * 0.5;
+            let z_start = if s.grip_from > 0.0 {
+                fz0.max(s.grip_from)
+            } else {
+                fz0.max(0.0)
             };
-            let s_part = patch.s_of(patch.patch_point(dev, uc, patch.t_at_z(dev, z_mid)));
-            let mut s_wall = s_in(bot).max(s_in(top));
-            for &zh in &heights {
-                if zh > bot && zh < top {
-                    s_wall = s_wall.max(s_in(zh));
+            let z_end = fz1.min(height);
+            if s.anchor && s.grip_from > 0.0 && s.grip_from >= z_end {
+                return Err(FinRefusal::new(
+                    "Grip-from Z is above this anchor's top — lower it or click higher",
+                ));
+            }
+            let span = (z_end - z_start).max(0.0);
+            let step = if profiled { 1.5 } else { 2.0 };
+            let n_steps = ((span / step).ceil() as usize).max(2);
+            let z_lo_probe = (fz0.max(0.0) + 0.15).min(fz1.min(height));
+            let z_hi_probe = (fz1.min(height) - 0.15).max(z_lo_probe);
+
+            let mut current_run: Vec<(f64, [[f64; 3]; 4])> = Vec::new();
+            let mut covered_h = 0.0_f64;
+            let flush_run = |run: &mut Vec<(f64, [[f64; 3]; 4])>,
+                             tris: &mut Vec<Tri>,
+                             cov: &mut f64,
+                             fg: &mut f64| {
+                if run.len() >= 2 {
+                    let rings: Vec<[[f64; 3]; 4]> = run.iter().map(|&(_, r)| r).collect();
+                    ribbon_solid(&rings, tris);
+                    *cov += run.last().unwrap().0 - run.first().unwrap().0;
+                    *fg = fg.min(run.first().unwrap().0);
                 }
+                run.clear();
+            };
+
+            for k in 0..=n_steps {
+                let z = if k == n_steps {
+                    z_end
+                } else {
+                    (z_start + span * (k as f64) / (n_steps as f64)).min(z_end)
+                };
+                let z_probe = z.clamp(z_lo_probe, z_hi_probe);
+                let Some(dev) = probe_at(z_probe) else {
+                    flush_run(
+                        &mut current_run,
+                        &mut tine_tris,
+                        &mut covered_h,
+                        &mut first_grip,
+                    );
+                    continue;
+                };
+                let s_part = patch.s_of(patch.patch_point(dev, uc, patch.t_at_z(dev, z_probe)));
+                let s_wall = s_in(z);
+                if s_wall - s_part > dim.tine_span_max {
+                    flush_run(
+                        &mut current_run,
+                        &mut tine_tris,
+                        &mut covered_h,
+                        &mut first_grip,
+                    );
+                    continue;
+                }
+                let probe_pt = patch.to_world(s_part - dim.tine_reach * 0.5, uc, z_probe);
+                if !inside_part(mesh, probe_pt) {
+                    flush_run(
+                        &mut current_run,
+                        &mut tine_tris,
+                        &mut covered_h,
+                        &mut first_grip,
+                    );
+                    continue;
+                }
+                let o = patch.to_world(s_part, uc, 0.0);
+                let ax = -patch.nh[0];
+                let ay = -patch.nh[1];
+                let zb_p = (z_probe - 0.05).max(0.02);
+                let zt_p = (z_probe + 0.05).max(zb_p + 0.04);
+                let kiss = kiss_ends(
+                    mesh,
+                    o[0],
+                    o[1],
+                    ax,
+                    ay,
+                    zb_p,
+                    zt_p,
+                    half,
+                    dim.tine_overlap,
+                    dim.tine_reach,
+                    -s.seam_overlap_mm,
+                );
+                let d_l = 0.5 * (kiss.bot[0] + kiss.top[0]);
+                let d_r = 0.5 * (kiss.bot[1] + kiss.top[1]);
+                let s_back = (s_wall + dim.tine_overlap).min(s_out(z) - 0.05).max(s_wall);
+                let ov = -(s_back - s_part);
+                let map_pt =
+                    |a: f64, b: f64, zz: f64| [o[0] + ax * a - ay * b, o[1] + ay * a + ax * b, zz];
+                let ring = [
+                    map_pt(ov, -half, z),
+                    map_pt(d_l, -half, z),
+                    map_pt(d_r, half, z),
+                    map_pt(ov, half, z),
+                ];
+                current_run.push((z, ring));
             }
-            if s_wall - s_part > dim.tine_span_max {
-                continue;
-            }
-            let probe_pt = patch.to_world(s_part - dim.tine_reach * 0.5, uc, z_mid);
-            if !inside_part(mesh, probe_pt) {
-                continue;
-            }
-            let o = patch.to_world(s_part, uc, 0.0);
-            let ax = -patch.nh[0];
-            let ay = -patch.nh[1];
-            let half = dim.tine_w * 0.5;
-            let kiss = kiss_ends(
-                mesh,
-                o[0],
-                o[1],
-                ax,
-                ay,
-                bot,
-                top,
-                half,
-                dim.tine_overlap,
-                dim.tine_reach,
-                s.tine_contact_offset,
-            );
-            let ov = -(s_wall + dim.tine_overlap - s_part);
-            let bot_outline = [
-                [ov, -half],
-                [kiss.bot[0], -half],
-                [kiss.bot[1], half],
-                [ov, half],
-            ];
-            let top_outline = [
-                [ov, -half],
-                [kiss.top[0], -half],
-                [kiss.top[1], half],
-                [ov, half],
-            ];
-            loft_quad(
-                &bot_outline,
-                &top_outline,
-                bot,
-                top,
-                |a, b, zz| [o[0] + ax * a - ay * b, o[1] + ay * a + ax * b, zz],
+            flush_run(
+                &mut current_run,
                 &mut tine_tris,
+                &mut covered_h,
+                &mut first_grip,
             );
-            tine_count += 1;
-            tine_z_levels.push(z_mid);
-            first_grip = first_grip.min(bot);
-        }
 
-        let span = (z_end - z_start).max(0.0);
-        let wanted = MIN_TINES.max((MIN_GRIP_SHARE * span / spacing).floor() as usize);
-        if tine_count < wanted {
-            return Err(FinRefusal::new(format!(
-                "Too few tines grip this face ({tine_count} of {wanted} needed) — pick a flatter section"
-            )));
+            if covered_h < min_h * 0.25 {
+                return Err(FinRefusal::new(
+                    "Continuous seam could not reach enough of this face — pick a flatter section",
+                ));
+            }
+            tine_count = ((covered_h / s.layer_h).round() as usize).max(1);
+            for frac in [0.25_f64, 0.50, 0.75] {
+                let (_, b, t) = sched.snap_z(z_start + span * frac);
+                tine_z_levels.push(0.5 * (b + t));
+            }
+            stilt_mm = (first_grip - s.grip_from.max(0.0)).max(0.0);
         }
+        FinContactMode::Tines if s.tines => {
+            let z_start = (fz0 + 0.5).max(s.grip_from).max(dim.foot_h + 0.5);
+            let z_end = fz1.min(height) - 0.5;
+            if s.anchor && s.grip_from > 0.0 && s.grip_from >= z_end {
+                return Err(FinRefusal::new(
+                    "Grip-from Z is above this anchor's top — lower it or click higher",
+                ));
+            }
+            let spacing = if s.anchor && z_end > z_start {
+                (2.0 * s.layer_h).max(s.spacing.min((z_end - z_start) / (MIN_TINES as f64 - 1.0)))
+            } else {
+                s.spacing
+            };
+            let mut last_layer_idx: Option<u32> = None;
+            let mut z = z_start;
+            while z <= z_end + 1e-6 {
+                let (layer_idx, bot, top) = sched.snap_z(z);
+                z += spacing;
+                if Some(layer_idx) == last_layer_idx {
+                    continue;
+                }
+                if top > height || bot < dim.foot_h - 1e-6 {
+                    if top > height {
+                        break;
+                    }
+                    continue;
+                }
+                last_layer_idx = Some(layer_idx);
+                let z_mid = 0.5 * (bot + top);
+                let Some(dev) = probe_at(z_mid) else {
+                    continue;
+                };
+                let s_part = patch.s_of(patch.patch_point(dev, uc, patch.t_at_z(dev, z_mid)));
+                let mut s_wall = s_in(bot).max(s_in(top));
+                for &zh in &heights {
+                    if zh > bot && zh < top {
+                        s_wall = s_wall.max(s_in(zh));
+                    }
+                }
+                if s_wall - s_part > dim.tine_span_max {
+                    continue;
+                }
+                let probe_pt = patch.to_world(s_part - dim.tine_reach * 0.5, uc, z_mid);
+                if !inside_part(mesh, probe_pt) {
+                    continue;
+                }
+                let o = patch.to_world(s_part, uc, 0.0);
+                let ax = -patch.nh[0];
+                let ay = -patch.nh[1];
+                let half = dim.tine_w * 0.5;
+                let kiss = kiss_ends(
+                    mesh,
+                    o[0],
+                    o[1],
+                    ax,
+                    ay,
+                    bot,
+                    top,
+                    half,
+                    dim.tine_overlap,
+                    dim.tine_reach,
+                    s.tine_contact_offset,
+                );
+                let ov = -(s_wall + dim.tine_overlap - s_part);
+                let bot_outline = [
+                    [ov, -half],
+                    [kiss.bot[0], -half],
+                    [kiss.bot[1], half],
+                    [ov, half],
+                ];
+                let top_outline = [
+                    [ov, -half],
+                    [kiss.top[0], -half],
+                    [kiss.top[1], half],
+                    [ov, half],
+                ];
+                loft_quad(
+                    &bot_outline,
+                    &top_outline,
+                    bot,
+                    top,
+                    |a, b, zz| [o[0] + ax * a - ay * b, o[1] + ay * a + ax * b, zz],
+                    &mut tine_tris,
+                );
+                tine_count += 1;
+                tine_z_levels.push(z_mid);
+                first_grip = first_grip.min(bot);
+            }
 
-        stilt_mm = (first_grip - dim.foot_h.max(s.grip_from)).max(0.0);
-        let max_stilt = STILT_MAX_MM.min(STILT_MAX_FRAC * height);
-        if stilt_mm > max_stilt {
-            if !s.allow_stilt {
+            let span = (z_end - z_start).max(0.0);
+            let wanted = MIN_TINES.max((MIN_GRIP_SHARE * span / spacing).floor() as usize);
+            if tine_count < wanted {
                 return Err(FinRefusal::new(format!(
-                    "Fin would stand {stilt_mm:.0} mm before gripping (max {max_stilt:.0} mm)"
+                    "Too few tines grip this face ({tine_count} of {wanted} needed) — pick a flatter section"
                 )));
             }
-            warning = Some(format!(
-                "Advisory: stands {stilt_mm:.0} mm unsupported before its first tine"
-            ));
+
+            stilt_mm = (first_grip - dim.foot_h.max(s.grip_from)).max(0.0);
+            let max_stilt = STILT_MAX_MM.min(STILT_MAX_FRAC * height);
+            if stilt_mm > max_stilt {
+                if !s.allow_stilt {
+                    return Err(FinRefusal::new(format!(
+                        "Fin would stand {stilt_mm:.0} mm before gripping (max {max_stilt:.0} mm)"
+                    )));
+                }
+                warning = Some(format!(
+                    "Advisory: stands {stilt_mm:.0} mm unsupported before its first tine"
+                ));
+            }
         }
+        FinContactMode::Tines => {}
     }
 
     // Build level ladder every 10 mm for accurate level-by-level clash checks.
@@ -884,6 +1029,7 @@ pub fn build_vertical_fin(
     Ok(BuiltFin {
         id,
         mode,
+        contact_mode: s.contact_mode,
         auto_placed,
         body_tris,
         tine_tris,
@@ -1068,6 +1214,11 @@ pub fn rebuild_fin_placement(
         )
         .ok_or_else(|| FinRefusal::new("Stored face no longer supports a fin in this pose"))?;
         let uc = placement.click_point[0] * patch.u[0] + placement.click_point[1] * patch.u[1];
+        let cap_h = if placement.full_height {
+            None
+        } else {
+            Some(placement.click_point[2])
+        };
         let mut built = build_vertical_fin(
             placement.id,
             placement.mode,
@@ -1080,13 +1231,26 @@ pub fn rebuild_fin_placement(
             &placement.overrides,
             true,
             true,
-            if placement.full_height {
-                None
-            } else {
-                Some(placement.click_point[2])
-            },
+            cap_h,
             existing,
-        )?;
+        )
+        .or_else(|_| {
+            build_vertical_fin(
+                placement.id,
+                placement.mode,
+                true,
+                &patch,
+                uc,
+                mesh,
+                printer,
+                global,
+                &placement.overrides,
+                false,
+                true,
+                cap_h,
+                existing,
+            )
+        })?;
         built.auto_placed = true;
         Ok(built)
     } else {

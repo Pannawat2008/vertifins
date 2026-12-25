@@ -4,7 +4,35 @@ pub const NOZZLE_REF: f64 = 0.4;
 pub const NOZZLE_MIN: f64 = 0.2;
 pub const NOZZLE_MAX: f64 = 2.0;
 pub const TH_MAX: f64 = 6.0;
-pub const WALL_LINES_OPTIONS: [u32; 4] = [2, 4, 6, 8];
+pub const WALL_LINES_OPTIONS: [u32; 6] = [1, 2, 3, 4, 6, 8];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FinContactMode {
+    #[default]
+    Continuous,
+    Tines,
+}
+
+impl FinContactMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Continuous => "Connected Line",
+            Self::Tines => "Breakaway Tines",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Continuous => "continuous",
+            Self::Tines => "tines",
+        }
+    }
+
+    pub fn all() -> [Self; 2] {
+        [Self::Continuous, Self::Tines]
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum MaterialPreset {
@@ -105,7 +133,11 @@ impl PrinterConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FinGlobalConfig {
+    pub contact_mode: FinContactMode,
+    pub fin_thickness_mm: f64,
+    pub seam_overlap_mm: f64,
     pub breakaway_gap: f64,
     pub tines_enabled: bool,
     pub tine_spacing: f64,
@@ -121,6 +153,9 @@ pub struct FinGlobalConfig {
 impl Default for FinGlobalConfig {
     fn default() -> Self {
         Self {
+            contact_mode: FinContactMode::Continuous,
+            fin_thickness_mm: 0.0,
+            seam_overlap_mm: 0.20,
             breakaway_gap: 0.20,
             tines_enabled: true,
             tine_spacing: 6.0,
@@ -130,7 +165,7 @@ impl Default for FinGlobalConfig {
             round_feet: false,
             cross_ribs_enabled: true,
             cross_rib_above_mm: 100.0,
-            tine_contact_offset: -0.01,
+            tine_contact_offset: -0.08,
         }
     }
 }
@@ -138,17 +173,27 @@ impl Default for FinGlobalConfig {
 impl FinGlobalConfig {
     pub fn sanitized(&self) -> Self {
         let mut s = self.clone();
-        s.breakaway_gap = s.breakaway_gap.clamp(0.05, 0.8);
+        s.fin_thickness_mm = if s.fin_thickness_mm <= 0.0 || !s.fin_thickness_mm.is_finite() {
+            0.0
+        } else {
+            s.fin_thickness_mm.clamp(0.30, TH_MAX)
+        };
+        s.seam_overlap_mm = if s.seam_overlap_mm.is_finite() {
+            s.seam_overlap_mm.clamp(0.0, 1.0)
+        } else {
+            0.20
+        };
+        s.breakaway_gap = s.breakaway_gap.clamp(0.0, 0.8);
         s.tine_spacing = s.tine_spacing.clamp(1.0, 40.0);
         s.grip_from_z = s.grip_from_z.max(0.0);
         s.brace_depth_pct = s.brace_depth_pct.clamp(5.0, 200.0);
         s.cross_rib_above_mm = s.cross_rib_above_mm.clamp(25.0, 500.0);
-        s.tine_contact_offset = s.tine_contact_offset.clamp(-0.2, 0.2);
+        s.tine_contact_offset = s.tine_contact_offset.clamp(-0.6, 0.2);
         s
     }
 }
 
-/// Nozzle- and wall-line-scaled dimensions matching FIN-SPEC.md and nozzle.js.
+/// Nozzle- and wall-line-scaled dimensions tuned for slim single/multi-wall fins.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DerivedDimensions {
     pub nozzle_mm: f64,
@@ -175,29 +220,37 @@ pub struct DerivedDimensions {
 }
 
 impl DerivedDimensions {
-    pub fn compute(printer: &PrinterConfig, _fins: &FinGlobalConfig) -> Self {
+    pub fn compute(printer: &PrinterConfig, fins: &FinGlobalConfig) -> Self {
         let p = printer.sanitized();
-        let k = p.nozzle_mm / NOZZLE_REF;
-        let grow = k.max(1.0);
-        let thick = grow * (p.wall_lines as f64 / 2.0);
-        let base_wall_th = (1.0 * thick).min(TH_MAX);
-        let tine_w = 0.5 * k;
-        let th_min = (1.2 * grow).max(base_wall_th);
-        let th_max = (2.4 * grow).max(base_wall_th);
-        let th_per_mm = 0.004 * grow;
-        let wider = (base_wall_th - 1.0).max(0.0) / 2.0;
+        let g = fins.sanitized();
+        let grow = (p.nozzle_mm / NOZZLE_REF).max(1.0);
+        let nominal_line_width = p.nozzle_mm * 1.05;
+        let auto_th = if p.wall_lines == 1 {
+            (p.nozzle_mm * 1.15).clamp(0.25, TH_MAX)
+        } else {
+            (p.wall_lines as f64 * nominal_line_width).clamp(0.25, TH_MAX)
+        };
+        let base_wall_th = if g.fin_thickness_mm > 0.0 {
+            g.fin_thickness_mm.clamp(0.30, TH_MAX)
+        } else {
+            auto_th
+        };
+        let tine_w = (p.nozzle_mm * 1.15).clamp(0.25, 2.0);
+        let foot_half = (base_wall_th * 1.8).clamp(1.2, 3.0);
+        let foot_pad = (base_wall_th * 2.0).clamp(1.5, 3.0);
+        let rib_foot_min = (base_wall_th * 1.4).clamp(1.0, 2.6);
 
         Self {
             nozzle_mm: p.nozzle_mm,
-            nominal_line_width: p.nozzle_mm * 1.05,
+            nominal_line_width,
             base_wall_th,
-            th_min,
-            th_max,
-            th_per_mm,
+            th_min: base_wall_th,
+            th_max: base_wall_th,
+            th_per_mm: 0.0,
             tine_w,
             foot_h: 0.6,
-            foot_half: 3.0,
-            foot_pad: 3.0,
+            foot_half,
+            foot_pad,
             top_depth: 4.0,
             min_depth: 8.0,
             max_depth: 60.0,
@@ -207,7 +260,7 @@ impl DerivedDimensions {
             tine_span_max: 1.5 * grow,
             clearance: 1.0,
             side_clear: 0.35,
-            rib_foot_min: 1.6 + wider,
+            rib_foot_min,
             rib_min_reach: 1.5,
         }
     }
@@ -218,8 +271,12 @@ impl DerivedDimensions {
 
     /// True if selecting `wall_lines` at `nozzle_mm` fits within `TH_MAX`.
     pub fn wall_lines_fit(wall_lines: u32, nozzle_mm: f64) -> bool {
-        let grow = (nozzle_mm / NOZZLE_REF).max(1.0);
-        1.0 * grow * (wall_lines as f64 / 2.0) <= TH_MAX + 1e-9
+        let th = if wall_lines == 1 {
+            nozzle_mm * 1.15
+        } else {
+            wall_lines as f64 * nozzle_mm * 1.05
+        };
+        th <= TH_MAX + 1e-9
     }
 }
 

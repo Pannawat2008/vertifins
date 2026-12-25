@@ -309,7 +309,7 @@ class SyncBridge:
             existing = load_shared_settings(self._orca)
             merged = merge_config(existing, incoming_cfg)
             merged["use_synced_fins"] = True
-            save_shared_settings(self._orca, merged)
+            save_shared_settings(self._orca, merged, source="web_studio")
 
         threemf_path = ""
         stl_path = ""

@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use leptos::prelude::*;
-use vertifins_core::config::{FinGlobalConfig, MaterialPreset, PrinterConfig};
+use vertifins_core::config::{FinContactMode, FinGlobalConfig, MaterialPreset, PrinterConfig};
 use vertifins_core::fin_builder::{
     place_fin_at_face, rebuild_fin_placement, BuiltFin, FinMode, FinOverride, FinPlacement,
 };
@@ -42,6 +42,7 @@ impl ToolMode {
 pub struct FinSummary {
     pub id: u64,
     pub mode: FinMode,
+    pub contact_mode: FinContactMode,
     pub auto_placed: bool,
     pub height: f64,
     pub depth: f64,
@@ -540,6 +541,23 @@ impl AppState {
 
     pub fn update_fin_override<F: FnOnce(&mut FinOverride, &mut FinMode)>(&self, id: u64, f: F) {
         self.push_undo_snapshot();
+        self.apply_fin_override(id, f, true);
+    }
+
+    pub fn update_fin_override_live<F: FnOnce(&mut FinOverride, &mut FinMode)>(
+        &self,
+        id: u64,
+        f: F,
+    ) {
+        self.apply_fin_override(id, f, false);
+    }
+
+    fn apply_fin_override<F: FnOnce(&mut FinOverride, &mut FinMode)>(
+        &self,
+        id: u64,
+        f: F,
+        notify_err: bool,
+    ) {
         let err_msg = ENGINE.with(|e| {
             let mut st = e.borrow_mut();
             let idx = st.session.placements.iter().position(|p| p.id == id)?;
@@ -574,8 +592,10 @@ impl AppState {
                 }
             }
         });
-        if let Some(msg) = err_msg {
-            self.notify(format!("Override refused: {msg}"));
+        if notify_err {
+            if let Some(msg) = err_msg {
+                self.notify(format!("Override refused: {msg}"));
+            }
         }
         self.sync_fins_to_viewport();
         self.sync_signals_from_engine();
@@ -601,6 +621,18 @@ impl AppState {
 
     pub fn update_printer<F: FnOnce(&mut PrinterConfig, &mut FinGlobalConfig)>(&self, f: F) {
         self.push_undo_snapshot();
+        self.apply_printer_change(f, true);
+    }
+
+    pub fn update_printer_live<F: FnOnce(&mut PrinterConfig, &mut FinGlobalConfig)>(&self, f: F) {
+        self.apply_printer_change(f, false);
+    }
+
+    fn apply_printer_change<F: FnOnce(&mut PrinterConfig, &mut FinGlobalConfig)>(
+        &self,
+        f: F,
+        notify_dropped: bool,
+    ) {
         ENGINE.with(|e| {
             let mut st = e.borrow_mut();
             let sess = &mut st.session;
@@ -615,7 +647,7 @@ impl AppState {
             o.bed_x = p.bed_x;
             o.bed_y = p.bed_y;
         });
-        self.rebuild_all_fins(false);
+        self.rebuild_all_fins(notify_dropped);
         self.sync_signals_from_engine();
     }
 
@@ -677,9 +709,9 @@ impl AppState {
             let (idx, _b, top) = sched.snap_z(z);
             self.set_clip(true, idx);
             vp_focus_z(top);
-            self.notify(format!("Focused tine layer #{idx} ({top:.2} mm)"));
+            self.notify(format!("Focused seam/tine layer #{idx} ({top:.2} mm)"));
         } else {
-            self.notify("Place fins first to inspect a tine layer");
+            self.notify("Place fins first to inspect contact layer");
         }
     }
 
@@ -884,6 +916,14 @@ impl AppState {
                 "fin_config": {
                     "material": pr.material.label(),
                     "wall_lines": pr.wall_lines,
+                    "contact_mode": fc.contact_mode.as_str(),
+                    "fin_thickness_mm": if fc.fin_thickness_mm > 0.0 {
+                        serde_json::json!(fc.fin_thickness_mm)
+                    } else {
+                        serde_json::Value::Null
+                    },
+                    "seam_overlap_mm": fc.seam_overlap_mm,
+                    "kiss_mode": "fused",
                     "breakaway_gap": fc.breakaway_gap,
                     "tines_enabled": fc.tines_enabled,
                     "tine_spacing": fc.tine_spacing,
@@ -1178,6 +1218,7 @@ impl AppState {
                         FinSummary {
                             id: f.id,
                             mode: f.mode,
+                            contact_mode: f.contact_mode,
                             auto_placed: f.auto_placed,
                             height: f.height,
                             depth: f.depth,

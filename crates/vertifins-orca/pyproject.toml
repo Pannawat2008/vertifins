@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "vertifins-orca"
-version = "0.2.0"
+version = "0.3.0"
 description = "VertiFins breakaway vertical-side support fins for OrcaSlicer (Auto-Fins on Slice + 1-Click Add Fins & Stability Studio)"
 readme = "README.md"
 requires-python = ">=3.12"

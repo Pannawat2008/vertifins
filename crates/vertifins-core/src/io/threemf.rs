@@ -45,7 +45,7 @@ pub struct Export3mfOptions {
 impl Default for Export3mfOptions {
     fn default() -> Self {
         Self {
-            separate_objects: true,
+            separate_objects: false,
             material_mode: MaterialExportMode::Unified,
             material_format: MaterialExportFormat::BambuOrcaPrusa3,
             embed_session: true,

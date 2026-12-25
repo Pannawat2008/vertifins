@@ -301,13 +301,21 @@ def _build_mock_orca(storage_dir: Path, with_tools: bool = False, tool_error: st
                 return []
             return [self]
 
+    class MockSurface:
+        def __init__(self, surface_type: str, expolygon: MockExPolygon):
+            self.surface_type = surface_type
+            self.expolygon = expolygon
+
     class SurfaceCollection:
         def __init__(self):
-            self.surfaces: list[tuple[str, MockExPolygon]] = []
+            self.surfaces: list[MockSurface] = []
 
         def append(self, expolygons: list[MockExPolygon], surface_type: str):
             for ex in expolygons:
-                self.surfaces.append((surface_type, ex))
+                self.surfaces.append(MockSurface(surface_type, ex))
+
+        def set(self, expolygons: list[MockExPolygon], surface_type: str):
+            self.surfaces = [MockSurface(surface_type, ex) for ex in expolygons]
 
         def size(self) -> int:
             return len(self.surfaces)
@@ -323,6 +331,7 @@ def _build_mock_orca(storage_dir: Path, with_tools: bool = False, tool_error: st
             self.height = height
             self._lslices = list(part_lslices)
             self._regions = [LayerRegion()]
+            self._regions[0].slices.set(part_lslices, SurfaceType.stInternal)
             self.make_slices_calls = 0
 
         def lslices(self) -> list[MockExPolygon]:
@@ -333,8 +342,7 @@ def _build_mock_orca(storage_dir: Path, with_tools: bool = False, tool_error: st
 
         def make_slices(self) -> None:
             self.make_slices_calls += 1
-            for _st, ex in self._regions[0].slices.surfaces:
-                self._lslices.append(ex)
+            self._lslices = [s.expolygon for s in self._regions[0].slices.surfaces]
 
     class MockMesh:
         def __init__(self, verts: np.ndarray, tris: np.ndarray):
@@ -635,7 +643,7 @@ def test_registration_and_capability_metadata(load_plugin):
     assert "VertiFins Auto-Fins (Slice)" in names
     assert "VertiFins Add Fins" in names
     assert "VertiFins" in names
-    assert pkg._core.core_version() == "0.2.0"
+    assert pkg._core.core_version() == "0.3.0"
 
 
 def test_slicing_pipeline_pos_slice_injects_fins_and_respects_guards(load_plugin):
@@ -680,9 +688,9 @@ def test_slicing_pipeline_pos_slice_injects_fins_and_respects_guards(load_plugin
     assert len(touched) >= 50, f"expected >=50 fin layers, got {len(touched)}"
     for layer in touched:
         assert layer.regions()[0].slices.size() > 0
-        for st, ex in layer.regions()[0].slices.surfaces:
-            assert st == mock.host.SurfaceType.stInternal
-            assert ex.area() > 0
+        for surf in layer.regions()[0].slices.surfaces:
+            assert surf.surface_type == mock.host.SurfaceType.stInternal
+            assert surf.expolygon.area() > 0
 
     # Cancelled slice skips cleanly.
     ctx_cancel = types.SimpleNamespace(
@@ -864,7 +872,7 @@ def test_live_bridge_http_sync_and_page_capability(load_plugin):
             status = json.loads(resp.read().decode("utf-8"))
             assert status["ok"] is True
             assert status["running"] is True
-            assert status["version"] == "0.2.0"
+            assert status["version"] == "0.3.0"
             assert status["active_model"]["name"] == "Blade Sync"
             assert resp.headers.get("Access-Control-Allow-Private-Network") == "true"
 
@@ -1093,5 +1101,137 @@ def test_config_merge_latest_timestamp_precedence(load_plugin):
         assert bridge.running is False
     finally:
         pkg.sync_bridge.threading.Thread = orig_thread_cls
+
+
+def test_fused_slice_mode_and_thin_thickness_and_stale_sync_override(load_plugin):
+    pkg, mock = load_plugin()
+    slice_cap = pkg.VertiFinsSliceCapability()
+    page_cap = pkg.VertiFinsPageCapability()
+
+    verts, tris = _make_box_mesh(40.0, 8.0, 120.0, offset=(-20.0, -4.0, 0.0))
+    mobj = mock._helpers.MockModelObject("TallBlade", verts, tris)
+    mock.host._mock_model = mock._helpers.MockModel([mobj])
+    tris_bytes = np.ascontiguousarray(verts[tris], dtype="<f8").tobytes()
+
+    # 1) Thin fin thickness scaling: 1 wall -> 0.46 mm, 2 walls -> 0.84 mm, explicit 0.55 mm.
+    s1 = json.loads(
+        pkg._core.analyze_and_auto_place(
+            "TallBlade",
+            tris_bytes,
+            json.dumps({"wall_lines": 1, "nozzle_mm": 0.4, "contact_mode": "continuous"}),
+            True,
+        )
+    )
+    assert s1["contact_mode"] == "continuous"
+    assert abs(s1["fin_thickness_mm"] - 0.46) < 1e-4, s1
+
+    s2 = json.loads(
+        pkg._core.analyze_and_auto_place(
+            "TallBlade",
+            tris_bytes,
+            json.dumps({"wall_lines": 2, "nozzle_mm": 0.4, "contact_mode": "continuous"}),
+            True,
+        )
+    )
+    assert abs(s2["fin_thickness_mm"] - 0.84) < 1e-4, s2
+
+    s_exp = json.loads(
+        pkg._core.analyze_and_auto_place(
+            "TallBlade",
+            tris_bytes,
+            json.dumps({"fin_thickness_mm": 0.55, "nozzle_mm": 0.4, "contact_mode": "continuous"}),
+            True,
+        )
+    )
+    assert abs(s_exp["fin_thickness_mm"] - 0.55) < 1e-4, s_exp
+
+    # 2) Default fused kiss_mode unions part + overlapping fin into one ExPolygon.
+    layers = _make_part_layers(40.0, 8.0, 120.0, step=2.0, mock=mock)
+    pobj = mock._helpers.MockPrintObject(mobj, np.eye(4), layers)
+    slice_cfg = {
+        "nozzle_diameter": "0.4",
+        "layer_height": "0.2",
+        "initial_layer_print_height": "0.2",
+        "wall_loops": "2",
+        "filament_type": "PLA",
+        "filament_density": "1.24",
+    }
+    ctx = types.SimpleNamespace(
+        step=mock.slicing.Step.posSlice,
+        cancelled=lambda: False,
+        object=pobj,
+        config_value=lambda k: slice_cfg.get(k),
+    )
+    res_fused = slice_cap.execute(ctx)
+    assert res_fused.status == mock.PluginResult.Success, res_fused.message
+    touched = [l for l in layers if l.make_slices_calls > 0]
+    assert len(touched) >= 40
+    # In our bbox union mock, a single connected island fuses into 1 ExPolygon with larger area than the part alone.
+    base_area = 40.0 * 8.0 * (SCALE_PER_MM ** 2)
+    assert len(touched[10].regions()[0].slices.surfaces) == 1
+    assert touched[10].regions()[0].slices.surfaces[0].expolygon.area() > base_area
+
+    # 3) Editing a fin parameter in OrcaSlicer overrides stale synced Web fins on next Slice.
+    import time as _time
+
+    fin_tris = _box_tris_f32_bytes(4.0, 20.0, 90.0, offset=(-2.0, 3.8, 0.0))
+    now = _time.time()
+    pkg.config_store.save_synced_fins(
+        mock,
+        {
+            "model_name": "TallBlade",
+            "model_size_mm": [40.0, 8.0, 120.0],
+            "fin_count": 1,
+            "tine_count": 10,
+            "support_mass_g": 2.0,
+            "synced_at": now,
+            "force_match": False,
+        },
+        fin_tris,
+    )
+    # 3a) auto_sync_config changing a geometry key disables use_synced_fins automatically.
+    page_cap.on_message(
+        json.dumps(
+            {
+                "action": "auto_sync_config",
+                "config": {"fin_thickness_mm": 0.65, "use_synced_fins": True},
+            }
+        )
+    )
+    shared = pkg.config_store.load_shared_settings(mock)
+    assert shared["use_synced_fins"] is False
+    layers_after = _make_part_layers(40.0, 8.0, 120.0, step=2.0, mock=mock)
+    ctx_after = types.SimpleNamespace(
+        step=mock.slicing.Step.posSlice,
+        cancelled=lambda: False,
+        object=mock._helpers.MockPrintObject(mobj, np.eye(4), layers_after),
+        config_value=lambda k: slice_cfg.get(k),
+    )
+    res_after = slice_cap.execute(ctx_after)
+    assert res_after.status == mock.PluginResult.Success, res_after.message
+    assert "injected" in res_after.message, res_after.message
+
+    # 3b) Even if use_synced_fins stays True, a newer Config UI save (_updated_at > synced_at) overrides synced fins.
+    pkg.config_store.save_shared_settings(mock, {"use_synced_fins": True}, source="web_studio")
+    slice_cap.save_config(
+        json.dumps(
+            {
+                "use_synced_fins": True,
+                "fin_thickness_mm": 0.50,
+                "_updated_at": now + 10.0,
+            }
+        )
+    )
+    layers_newer = _make_part_layers(40.0, 8.0, 120.0, step=2.0, mock=mock)
+    ctx_newer = types.SimpleNamespace(
+        step=mock.slicing.Step.posSlice,
+        cancelled=lambda: False,
+        object=mock._helpers.MockPrintObject(mobj, np.eye(4), layers_newer),
+        config_value=lambda k: slice_cfg.get(k),
+    )
+    res_newer = slice_cap.execute(ctx_newer)
+    assert res_newer.status == mock.PluginResult.Success, res_newer.message
+    assert "injected" in res_newer.message, res_newer.message
+
 
 

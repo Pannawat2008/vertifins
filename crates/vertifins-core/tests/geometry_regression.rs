@@ -1,7 +1,9 @@
 use std::io::{Cursor, Read};
 
 use vertifins_core::clash::fins_clash;
-use vertifins_core::config::{DerivedDimensions, FinGlobalConfig, MaterialPreset, PrinterConfig};
+use vertifins_core::config::{
+    DerivedDimensions, FinContactMode, FinGlobalConfig, MaterialPreset, PrinterConfig,
+};
 use vertifins_core::fin_builder::{place_fin_at_face, FinMode, FinOverride};
 use vertifins_core::io::{
     export_binary_stl, export_threemf, import_model_bytes, Export3mfOptions, MaterialExportFormat,
@@ -81,7 +83,10 @@ fn auto_place_on_tall_blade_has_positive_volume_clear_gap_and_exact_layers() {
         layer_height: 0.16,
         ..PrinterConfig::default()
     };
-    let fin_cfg = FinGlobalConfig::default();
+    let fin_cfg = FinGlobalConfig {
+        contact_mode: FinContactMode::Tines,
+        ..FinGlobalConfig::default()
+    };
     let mut next_id = 1;
     let res = auto_place_fins(&blade, &printer, &fin_cfg, &mut next_id);
 
@@ -287,7 +292,10 @@ fn leaning_bracket_gates_sway_and_allows_anchor_on_upward_back() {
 fn curved_tower_contours_smoothly_and_short_obelisk_doorstop_squeezes_tines() {
     let tower = sample_posed("curved-tower");
     let printer = PrinterConfig::default();
-    let fin_cfg = FinGlobalConfig::default();
+    let fin_cfg = FinGlobalConfig {
+        contact_mode: FinContactMode::Tines,
+        ..FinGlobalConfig::default()
+    };
 
     let side_face = (0..tower.triangles.len())
         .find(|&fi| {
@@ -367,15 +375,27 @@ fn nozzle_wall_line_scaling_and_rounded_feet_work() {
     let mut p04 = PrinterConfig::default();
     let cfg = FinGlobalConfig::default();
     let d04 = DerivedDimensions::compute(&p04, &cfg);
-    assert!((d04.tine_w - 0.5).abs() < 1e-6);
-    assert!((d04.th_min - 1.2).abs() < 1e-6);
+    assert!((d04.tine_w - 0.46).abs() < 1e-6);
+    assert!((d04.base_wall_th - 0.84).abs() < 1e-6);
+    assert!((d04.th_min - 0.84).abs() < 1e-6);
+    assert!((d04.th_max - 0.84).abs() < 1e-6);
+    assert!(d04.th_per_mm.abs() < 1e-9);
+
+    p04.wall_lines = 1;
+    let d04_1 = DerivedDimensions::compute(&p04, &cfg);
+    assert!((d04_1.base_wall_th - 0.46).abs() < 1e-6);
+
+    let mut cfg_explicit = cfg.clone();
+    cfg_explicit.fin_thickness_mm = 0.60;
+    let d_exp = DerivedDimensions::compute(&p04, &cfg_explicit);
+    assert!((d_exp.base_wall_th - 0.60).abs() < 1e-6);
 
     p04.nozzle_mm = 0.8;
     p04.wall_lines = 4;
     let d08 = DerivedDimensions::compute(&p04, &cfg);
-    assert!((d08.tine_w - 1.0).abs() < 1e-6);
-    assert!((d08.base_wall_th - 4.0).abs() < 1e-6);
-    assert!(d08.th_min >= 4.0);
+    assert!((d08.tine_w - 0.92).abs() < 1e-6);
+    assert!((d08.base_wall_th - 3.36).abs() < 1e-6);
+    assert!((d08.th_min - 3.36).abs() < 1e-6);
 
     // Extreme nozzle + wall_lines capped at 6.0 mm.
     p04.nozzle_mm = 2.0;
@@ -694,7 +714,10 @@ fn slice2d_tall_blade_fins_produce_foot_body_and_tine_polygons() {
 
     let blade = sample_posed("tall-blade");
     let printer = PrinterConfig::default();
-    let fin_cfg = FinGlobalConfig::default();
+    let fin_cfg = FinGlobalConfig {
+        contact_mode: FinContactMode::Tines,
+        ..FinGlobalConfig::default()
+    };
     let mut next_id = 1;
     let auto = auto_place_fins(&blade, &printer, &fin_cfg, &mut next_id);
     assert!(!auto.built.is_empty());
@@ -767,4 +790,100 @@ fn prealigned_mesh_preserves_sunk_bed_z() {
     let posed_lift = PosedMesh::from_prealigned_mesh(&mesh, false);
     assert!((posed_lift.offset[2] - 2.0).abs() < 1e-6);
     assert!(posed_lift.aabb.min[2].abs() < 1e-6);
+}
+
+#[test]
+fn continuous_seam_fin_is_thin_and_fully_connects_into_wall() {
+    use vertifins_core::slice_tris_at_zs;
+
+    let blade = sample_posed("tall-blade");
+    let printer = PrinterConfig::default();
+    let cfg = FinGlobalConfig::default();
+    assert_eq!(cfg.contact_mode, FinContactMode::Continuous);
+
+    let mut next_id = 1;
+    let res = auto_place_fins(&blade, &printer, &cfg, &mut next_id);
+    assert!(!res.built.is_empty());
+
+    let fin = &res.built[0];
+    assert_eq!(fin.contact_mode, FinContactMode::Continuous);
+    assert!((fin.thickness - 0.84).abs() < 1e-6, "got {}", fin.thickness);
+    assert!(signed_volume(&fin.tine_tris) > 1.0);
+
+    let mut seam_z_min = f64::INFINITY;
+    let mut seam_z_max = f64::NEG_INFINITY;
+    let mut penetrated_near_wall = false;
+    for tri in &fin.tine_tris {
+        for v in tri {
+            seam_z_min = seam_z_min.min(v[2]);
+            seam_z_max = seam_z_max.max(v[2]);
+            if v[2] > 2.0 && v[2] < fin.height - 2.0 && inside_part(&blade, *v) {
+                penetrated_near_wall = true;
+            }
+            // Never pierce outside the opposite face of the 7 mm blade.
+            assert!(
+                v[1] >= blade.aabb.min[1] - 2.0 && v[1] <= blade.aabb.max[1] + 2.0
+                    || v[0] >= blade.aabb.min[0] - 2.0 && v[0] <= blade.aabb.max[0] + 2.0
+            );
+        }
+    }
+    assert!(
+        seam_z_min <= 0.05,
+        "seam must start at bed, got {seam_z_min}"
+    );
+    assert!(
+        seam_z_max >= fin.height - 0.5,
+        "seam must run full fin height ({seam_z_max} vs {})",
+        fin.height
+    );
+    assert!(
+        penetrated_near_wall,
+        "continuous seam inner edge must penetrate slightly into the near wall"
+    );
+
+    // 1 wall line -> 0.46 mm.
+    let p1 = PrinterConfig {
+        wall_lines: 1,
+        ..PrinterConfig::default()
+    };
+    let r1 = auto_place_fins(&blade, &p1, &cfg, &mut next_id);
+    assert!(!r1.built.is_empty());
+    assert!((r1.built[0].thickness - 0.46).abs() < 1e-6);
+
+    // Explicit thickness 0.60 mm and zero breakaway gap both succeed cleanly.
+    let cfg_zero = FinGlobalConfig {
+        fin_thickness_mm: 0.60,
+        breakaway_gap: 0.0,
+        ..FinGlobalConfig::default()
+    };
+    let r0 = auto_place_fins(&blade, &printer, &cfg_zero, &mut next_id);
+    assert!(!r0.built.is_empty());
+    assert!((r0.built[0].thickness - 0.60).abs() < 1e-6);
+    assert!(!r0.built[0].tine_tris.is_empty());
+
+    // Slicing continuous seam fin across heights emits valid CCW loops at every height.
+    let mut fin_tris = fin.body_tris.clone();
+    fin_tris.extend_from_slice(&fin.tine_tris);
+    let zs = [0.10, 20.0, 60.0, 100.0, 140.0];
+    let sliced = slice_tris_at_zs(&fin_tris, &zs);
+    for (idx, z) in zs.iter().enumerate() {
+        let loops = sliced
+            .iter()
+            .find(|(i, _)| *i == idx)
+            .map(|(_, l)| l)
+            .unwrap_or_else(|| panic!("missing slice loop at z={z}"));
+        assert!(
+            loops.len() >= 2,
+            "expected body + continuous seam loop at z={z}"
+        );
+        for p in loops {
+            let mut area = 0.0;
+            for i in 0..p.len() {
+                let a = p[i];
+                let b = p[(i + 1) % p.len()];
+                area += a[0] * b[1] - b[0] * a[1];
+            }
+            assert!(area > 0.0, "slice loop must be CCW at z={z}");
+        }
+    }
 }

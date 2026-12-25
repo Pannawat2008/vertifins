@@ -95,15 +95,20 @@ jobs:
           files: wheels/*.whl
           generate_release_notes: true
           body: |
-            ## VertiFins for OrcaSlicer v0.2.0 (v2.5.4+ · CPython 3.12)
+            ## VertiFins for OrcaSlicer v0.3.0 (v2.5.4+ · CPython 3.12)
 
-            Native Rust-powered plugin bundling three capabilities:
+            ### What's New in v0.3.0
+            - **Slim, directly controllable fins:** Default 2-wall thickness reduced to `0.84 mm` (1-wall option `0.46 mm` on a `0.4 mm` nozzle) with no hidden height thickening, plus explicit **`Fin Thickness`** (`0.30–6.00 mm`) and wall-line options (`1 / 2 / 3 / 4 / 6 / 8`).
+            - **Instant live parameter updates & stale-sync override:** Editing any geometry parameter in OrcaSlicer immediately takes effect on the next **Slice Plate** (automatically overriding stale synced Web Studio fins), and focused inputs no longer get overwritten while typing.
+            - **Full-height Connected Line fusion:** Default **`Connected Line`** seam embeds a continuous 1-extrusion-line ribbon into the near wall (with thin-wall piercing guard), and **`Fuse Connected Line` (`fused`)** unions fin polygons directly into `regions[0].slices` at `Step.posSlice` so OrcaSlicer extrudes a continuous connected perimeter line from model into fin. Classic **Breakaway Tines**, `flush_zero`, and `separate_wall` remain selectable.
+
+            ### Bundled Capabilities
             - **`VertiFins`** (top-level tab) — live build-plate monitor & local **`Start Live Bridge`** (`127.0.0.1:47123`) for 1-click **`Sync to Orca`**, **`Live`** realtime sync, and **`Pull`** with [VertiFins Web Studio](https://pannawat2008.github.io/vertifins/).
-            - **`VertiFins Auto-Fins (Slice)`** (`SlicingPipeline` at `Step.posSlice`) — injects your synced Web Studio custom fins (or automatic braces, feet, cross-ribs & breakaway tines) during slicing.
-            - **`VertiFins Add Fins`** (`Script` / Speed Dial + right-docked Studio panel) — stability diagnostics, live settings sync, `.3mf` + fins-only `.stl` export, and direct `part_add` on Nightly / 2.6+.
+            - **`VertiFins Auto-Fins (Slice)`** (`SlicingPipeline` at `Step.posSlice`) — fuses slim connected-line fins (or synced Web Studio custom fins / breakaway tines) during slicing.
+            - **`VertiFins Add Fins`** (`Script` / Speed Dial + right-docked Studio panel) — stability diagnostics, live settings sync, locked-assembly `.3mf` + fins-only `.stl` export, and direct `part_add` on Nightly / 2.6+.
 
-            ### Windows Install (OrcaSlicer v2.5.4 Stable)
-            1. Download **`vertifins_orca-0.2.0-cp312-cp312-win_amd64.whl`** below.
+            ### Windows Install / Upgrade (OrcaSlicer v2.5.4 Stable)
+            1. Download **`vertifins_orca-0.3.0-cp312-cp312-win_amd64.whl`** below.
             2. In OrcaSlicer open **File > Plugins**.
             3. Click the arrow next to **Browse plugins** → **Install local plugin**, and choose the downloaded `.whl`.
             4. Check **Activate** on **vertifins-orca** and confirm all three capabilities are enabled.

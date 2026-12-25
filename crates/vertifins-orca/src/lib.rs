@@ -4,7 +4,8 @@ use pyo3::types::PyBytes;
 use serde::{Deserialize, Serialize};
 use vertifins_core::clash::fins_clash;
 use vertifins_core::config::{
-    DerivedDimensions, FinGlobalConfig, MaterialPreset, PrinterConfig, WALL_LINES_OPTIONS,
+    DerivedDimensions, FinContactMode, FinGlobalConfig, MaterialPreset, PrinterConfig,
+    WALL_LINES_OPTIONS,
 };
 use vertifins_core::fin_builder::{
     build_vertical_fin, BuiltFin, FinMode, FinOverride, FinPlacement, ANCHOR_MIN_RIB_H,
@@ -28,6 +29,9 @@ use vertifins_core::stability::{
 struct PluginFinParams {
     material: String,
     mode: String,
+    contact_mode: String,
+    fin_thickness_mm: Option<f64>,
+    seam_overlap_mm: f64,
     breakaway_gap: Option<f64>,
     tines_enabled: bool,
     tine_spacing: f64,
@@ -57,6 +61,9 @@ impl Default for PluginFinParams {
         Self {
             material: "auto".into(),
             mode: "auto".into(),
+            contact_mode: fg.contact_mode.as_str().into(),
+            fin_thickness_mm: None,
+            seam_overlap_mm: fg.seam_overlap_mm,
             breakaway_gap: None,
             tines_enabled: fg.tines_enabled,
             tine_spacing: fg.tine_spacing,
@@ -77,7 +84,7 @@ impl Default for PluginFinParams {
             density_g_cm3: None,
             only_when_risky: false,
             separate_tines_material: false,
-            separate_objects_3mf: true,
+            separate_objects_3mf: false,
         }
     }
 }
@@ -85,7 +92,14 @@ impl Default for PluginFinParams {
 impl PluginFinParams {
     fn to_configs(&self) -> (PrinterConfig, FinGlobalConfig) {
         let mut printer = PrinterConfig::default();
+        let contact_mode = match self.contact_mode.trim().to_ascii_lowercase().as_str() {
+            "tines" => FinContactMode::Tines,
+            _ => FinContactMode::Continuous,
+        };
         let mut fin_cfg = FinGlobalConfig {
+            contact_mode,
+            fin_thickness_mm: self.fin_thickness_mm.unwrap_or(0.0),
+            seam_overlap_mm: self.seam_overlap_mm,
             breakaway_gap: FinGlobalConfig::default().breakaway_gap,
             tines_enabled: self.tines_enabled,
             tine_spacing: self.tine_spacing,
@@ -151,6 +165,8 @@ struct FinSummary {
     bed_contact_area_mm2: f64,
     fin_count: usize,
     tine_count: usize,
+    fin_thickness_mm: f64,
+    contact_mode: String,
     support_mass_g: f64,
     advice: String,
     out_of_bounds: bool,
@@ -395,6 +411,7 @@ fn run_placement(
     printer: &PrinterConfig,
     fin_cfg: &FinGlobalConfig,
 ) -> (AutoPlaceResult, u64, String, bool, FinSummary) {
+    let dim = DerivedDimensions::compute(printer, fin_cfg);
     let initial = analyze_stability(posed, printer, &[]);
     if params.only_when_risky && initial.risk_level == RiskLevel::Low {
         let summary = FinSummary {
@@ -405,6 +422,8 @@ fn run_placement(
             bed_contact_area_mm2: initial.bed_contact_area_mm2,
             fin_count: 0,
             tine_count: 0,
+            fin_thickness_mm: dim.base_wall_th,
+            contact_mode: fin_cfg.contact_mode.as_str().into(),
             support_mass_g: 0.0,
             advice: "Low wobble risk — skipped (Only When Risky is enabled).".into(),
             out_of_bounds: initial.out_of_bounds,
@@ -450,6 +469,7 @@ fn run_placement(
     };
 
     let report = analyze_stability(posed, printer, &res.built);
+    let fin_thickness_mm = res.built.first().map_or(dim.base_wall_th, |f| f.thickness);
     let warnings: Vec<String> = res.built.iter().filter_map(|f| f.warning.clone()).collect();
     let summary = FinSummary {
         risk_level: report.risk_level.label().into(),
@@ -459,6 +479,8 @@ fn run_placement(
         bed_contact_area_mm2: report.bed_contact_area_mm2,
         fin_count: report.fin_count,
         tine_count: report.tine_count,
+        fin_thickness_mm,
+        contact_mode: fin_cfg.contact_mode.as_str().into(),
         support_mass_g: report.support_mass_g,
         advice: report.advice,
         out_of_bounds: report.out_of_bounds,

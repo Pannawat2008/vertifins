@@ -11,6 +11,9 @@ from typing import Any
 DEFAULT_CONFIG: dict[str, Any] = {
     "material": "auto",
     "mode": "auto",
+    "contact_mode": "continuous",
+    "fin_thickness_mm": None,
+    "seam_overlap_mm": 0.20,
     "breakaway_gap": None,
     "tines_enabled": True,
     "tine_spacing": 6.0,
@@ -20,12 +23,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "round_feet": False,
     "cross_ribs_enabled": True,
     "cross_rib_above_mm": 100.0,
-    "tine_contact_offset": -0.01,
+    "tine_contact_offset": -0.08,
     "wall_lines": None,
-    "kiss_mode": "separate_wall",
+    "kiss_mode": "fused",
     "only_when_risky": False,
     "separate_tines_material": False,
-    "separate_objects_3mf": True,
+    "separate_objects_3mf": False,
     "bridge_port": 47123,
     "bridge_enabled": False,
     "use_synced_fins": True,
@@ -104,15 +107,28 @@ def sanitize_config(cfg: dict[str, Any]) -> dict[str, Any]:
     mode = str(out.get("mode", "auto")).strip().lower()
     out["mode"] = mode if mode in {"auto", "sway", "anchor"} else "auto"
 
-    kiss = str(out.get("kiss_mode", "separate_wall")).strip().lower()
-    out["kiss_mode"] = kiss if kiss in {"separate_wall", "flush_zero"} else "separate_wall"
+    contact = str(out.get("contact_mode", "continuous")).strip().lower()
+    out["contact_mode"] = contact if contact in {"continuous", "tines"} else "continuous"
+
+    kiss = str(out.get("kiss_mode", "fused")).strip().lower()
+    out["kiss_mode"] = kiss if kiss in {"fused", "flush_zero", "separate_wall"} else "fused"
+
+    th = out.get("fin_thickness_mm")
+    if th in (None, "", "auto", 0, 0.0):
+        out["fin_thickness_mm"] = None
+    else:
+        try:
+            v = float(th)
+            out["fin_thickness_mm"] = None if v <= 0.0 else max(0.30, min(6.0, v))
+        except (TypeError, ValueError):
+            out["fin_thickness_mm"] = None
 
     gap = out.get("breakaway_gap")
     if gap in (None, "", "auto"):
         out["breakaway_gap"] = None
     else:
         try:
-            out["breakaway_gap"] = max(0.05, min(0.8, float(gap)))
+            out["breakaway_gap"] = max(0.0, min(0.8, float(gap)))
         except (TypeError, ValueError):
             out["breakaway_gap"] = None
 
@@ -121,7 +137,7 @@ def sanitize_config(cfg: dict[str, Any]) -> dict[str, Any]:
         out["wall_lines"] = None
     else:
         try:
-            out["wall_lines"] = int(wall_lines)
+            out["wall_lines"] = max(1, min(8, int(wall_lines)))
         except (TypeError, ValueError):
             out["wall_lines"] = None
 
@@ -138,11 +154,12 @@ def sanitize_config(cfg: dict[str, Any]) -> dict[str, Any]:
             v = fallback
         out[key] = max(lo, min(hi, v))
 
+    _clamp_float("seam_overlap_mm", 0.0, 1.0, 0.20)
     _clamp_float("tine_spacing", 1.0, 40.0, 6.0)
     _clamp_float("grip_from_z", 0.0, 500.0, 0.0)
     _clamp_float("brace_depth_pct", 5.0, 200.0, 15.0)
     _clamp_float("cross_rib_above_mm", 25.0, 500.0, 100.0)
-    _clamp_float("tine_contact_offset", -0.2, 0.2, -0.01)
+    _clamp_float("tine_contact_offset", -0.6, 0.2, -0.08)
 
     for bkey in (
         "tines_enabled",
@@ -272,6 +289,9 @@ def build_core_config(user_cfg: dict[str, Any], slicer_params: dict[str, Any]) -
             else cfg["material"]
         ),
         "mode": cfg["mode"],
+        "contact_mode": cfg["contact_mode"],
+        "fin_thickness_mm": cfg["fin_thickness_mm"],
+        "seam_overlap_mm": cfg["seam_overlap_mm"],
         "breakaway_gap": cfg["breakaway_gap"],
         "tines_enabled": cfg["tines_enabled"],
         "tine_spacing": cfg["tine_spacing"],
@@ -325,13 +345,14 @@ def load_shared_settings(orca_mod) -> dict[str, Any]:
         return {}
 
 
-def save_shared_settings(orca_mod, cfg: dict[str, Any]) -> bool:
+def save_shared_settings(orca_mod, cfg: dict[str, Any], source: str = "orca_ui") -> bool:
     storage = get_storage_dir(orca_mod)
     if not storage:
         return False
     path = os.path.join(storage, "settings.json")
     clean = sanitize_config(cfg)
     clean["_updated_at"] = time.time()
+    clean["_source"] = source
     try:
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(clean, fh, indent=2)
